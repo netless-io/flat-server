@@ -24,3 +24,17 @@ Fresh database bootstrap now includes the recorded channel on each room recordin
 The phone format validator already matches the legacy mainline implementation for the installed library major version. Account-freeze coverage and the choice between the differing legacy join rate policies remain pending. For the data rehearsal, obtain the approved sanitized legacy schema and sample. Record the exact UTC cutoff, retained room/user/recurrence/recording dependencies and source-to-target counts. Exercise initial and incremental sync twice, including repeated events, and keep the source read-only. Validate new and historical replay links and any required historical account mapping before enabling new writes. Preserve the pre-rehearsal snapshot for rollback.
 
 Next, confirm the legacy behavior decisions, prepare the sanitized QA snapshot, and run the integrated join and replay flows against the matching Billing candidate.
+
+## 2026-12-09 Historical room migration rehearsal
+
+Owner Codex, Flat Server module. The [synthetic rehearsal](https://github.com/netless-io/flat-server/commit/6c96efc1d7e657b04a2266c50821f277c20a6e1c) was pushed and verified on `codex/qa-flat-server-20261209`. [Branch comparison](https://github.com/netless-io/flat-server/compare/feature/rtc-business-control-plane...codex/qa-flat-server-20261209). The PR, main merge and deployment are pending. This stage adds a QA runner and runbook, with no changes to the production migration scripts or compatibility rules.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `python3 scripts/migration/rehearse-historical-room-slice.py` | PASS | MySQL 8.0.46, fresh temporary database and private Unix socket. Six checks passed on each of two migration passes. Covered before-window and boundary rooms, an overlapping room, a template older than its retained instance, user relations, tombstones and original recording references. An orphan recording was rejected by the existing profile migration. |
+| Flat history evidence | PASS | The retained participant received one `legacy_room_user_backfill` session across retries. The removed participant, outsider and deleted room produced no history session. |
+| Actual legacy schema import, incremental capture, Billing replay authorization and media playback | NOT_RUN | Requires the approved sanitized source sample, the selected export window and historical mapping, plus the integrated QA stack. |
+
+The fixture treats the sample window as a half-open UTC interval and tests a class spanning its lower bound. Future appointments are represented outside that sample history slice. The real selection and the handling of future bookings require confirmation from the source operator. Rehearsal writes are confined to the temporary MySQL database, which is removed after the process exits. The original candidate and source database remain read-only during the rehearsal. An approved snapshot and source-to-target manifest are required before any isolated rehearsal with actual exported records.
+
+Next, obtain the masked schema and rows plus approved historical references. Use the matching Flat Server and Billing QA builds to verify allowed and denied replay requests and compare imported records against the source manifest. The legacy blacklist and join-rate policies are still awaiting confirmation.
