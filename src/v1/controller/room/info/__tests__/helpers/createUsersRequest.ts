@@ -6,6 +6,7 @@ import { RoomDAO, RoomUserDAO, UserDAO } from "../../../../../../dao";
 import { RoomStatus, RoomType } from "../../../../../../model/room/Constants";
 import { Region } from "../../../../../../constants/Project";
 import cryptoRandomString from "crypto-random-string";
+import { getDefaultClassroomResourceProfile } from "../../../../../../classroomResource/Registry";
 
 export const createUsersRequest = (
     body: {
@@ -32,10 +33,14 @@ export const createRoom = async (
     ownerUUID: string,
     roomUUID: string,
     roomStatus: RoomStatus = RoomStatus.Stopped,
-    beginTime?: Date
+    beginTime?: Date,
 ): Promise<void> => {
     await RoomDAO().insert({
         room_uuid: roomUUID,
+        rtc_channel_name: roomUUID,
+        classroom_resource_profile_key: getDefaultClassroomResourceProfile().key,
+        resource_binding_source: "test",
+        resource_bound_at: new Date(),
         periodic_uuid: "",
         room_status: roomStatus,
         begin_time: beginTime || new Date(),

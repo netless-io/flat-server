@@ -12,8 +12,15 @@ import { Logger } from "../../../../../logger";
 import { LoggerPluginTest } from "./helpers/logger";
 import sinon from "sinon";
 import { ax } from "../../../../utils/Axios";
+import { getDefaultClassroomResourceProfile } from "../../../../../classroomResource/Registry";
 
 const namespace = "[api][api-v1][api-room][api-room-cancel][api-room-cancel-ordinary]";
+const testResourceBinding = () => ({
+    rtc_channel_name: v4(),
+    classroom_resource_profile_key: getDefaultClassroomResourceProfile().key,
+    resource_binding_source: "test",
+    resource_bound_at: new Date(),
+});
 
 test.before(`${namespace} - initialize dataSource`, async () => {
     await dataSource.initialize();
@@ -40,6 +47,7 @@ test(`${namespace} - ban room failed`, async ava => {
     const [userUUID, roomUUID] = [v4(), v4()];
 
     await RoomDAO().insert({
+        ...testResourceBinding(),
         room_uuid: roomUUID,
         owner_uuid: userUUID,
         title: "test",
@@ -73,6 +81,7 @@ test(`${namespace} - room is periodic sub room`, async ava => {
     const [userUUID, roomUUID] = [v4(), v4()];
 
     await RoomDAO().insert({
+        ...testResourceBinding(),
         room_uuid: roomUUID,
         owner_uuid: userUUID,
         title: "test",
@@ -100,6 +109,7 @@ test(`${namespace} - user is room owner and room is running`, async ava => {
     const [userUUID, roomUUID] = [v4(), v4()];
 
     await RoomDAO().insert({
+        ...testResourceBinding(),
         room_uuid: roomUUID,
         owner_uuid: userUUID,
         title: "test",
@@ -125,6 +135,7 @@ test(`${namespace} - student cancel room`, async ava => {
     const [ownerUUID, userUUID, roomUUID] = [v4(), v4(), v4()];
 
     await RoomDAO().insert({
+        ...testResourceBinding(),
         room_uuid: roomUUID,
         owner_uuid: ownerUUID,
         title: "test",
@@ -180,6 +191,7 @@ test(`${namespace} - owner cancel room`, async ava => {
     const cancelOrdinary = createCancelOrdinary(userUUID, roomUUID);
 
     await RoomDAO().insert({
+        ...testResourceBinding(),
         room_uuid: roomUUID,
         owner_uuid: userUUID,
         title: "test",

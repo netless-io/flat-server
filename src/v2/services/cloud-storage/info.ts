@@ -1,4 +1,4 @@
-import { cloudStorageConfigsDAO, cloudStorageUserFilesDAO } from "../../dao";
+import { cloudStorageUserFilesDAO } from "../../dao";
 import { CloudStorageFilesModel } from "../../../model/cloudStorage/CloudStorageFiles";
 import { CloudStorageUserFilesModel } from "../../../model/cloudStorage/CloudStorageUserFiles";
 import {
@@ -29,15 +29,15 @@ export class CloudStorageInfoService {
     ) {}
 
     public async totalUsage(): Promise<number> {
-        const { total_usage } = await cloudStorageConfigsDAO.findOne(
-            this.DBTransaction,
-            "total_usage",
-            {
-                user_uuid: this.userUUID,
-            },
-        );
+        const row = await this.DBTransaction.createQueryBuilder(CloudStorageFilesModel, "f")
+            .select("COALESCE(SUM(f.file_size), 0)", "totalUsage")
+            .innerJoin(CloudStorageUserFilesModel, "uf", "uf.file_uuid = f.file_uuid")
+            .where("uf.user_uuid = :userUUID", { userUUID: this.userUUID })
+            .andWhere("uf.is_delete = :isDelete", { isDelete: false })
+            .andWhere("f.is_delete = :isDelete", { isDelete: false })
+            .getRawOne<{ totalUsage: string | number }>();
 
-        const totalUsage = Number(total_usage) || 0;
+        const totalUsage = Number(row?.totalUsage) || 0;
         this.logger.debug(`totalUsage is: ${totalUsage}`);
 
         return totalUsage;

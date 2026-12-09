@@ -9,6 +9,7 @@ import { RoomPeriodicConfigModel } from "../model/room/RoomPeriodicConfig";
 import { RoomPeriodicUserModel } from "../model/room/RoomPeriodicUser";
 import { RoomRecordModel } from "../model/room/RoomRecord";
 import { RoomUserModel } from "../model/room/RoomUser";
+import { RoomUserSessionModel } from "../model/room/RoomUserSession";
 import { UserModel } from "../model/user/User";
 import { UserWeChatModel } from "../model/user/WeChat";
 import { UserGithubModel } from "../model/user/Github";
@@ -48,6 +49,7 @@ export const dataSource = new DataSource({
         UserAgreementModel,
         RoomModel,
         RoomUserModel,
+        RoomUserSessionModel,
         RoomPeriodicConfigModel,
         RoomPeriodicModel,
         RoomPeriodicUserModel,

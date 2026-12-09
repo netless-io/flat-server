@@ -5,6 +5,7 @@ import { RoomDAO, RoomUserDAO } from "../../../../../../dao";
 import { v4 } from "uuid";
 import { Region } from "../../../../../../constants/Project";
 import { alreadyJoinedRoomCount } from "../AlreadyJoinedRoomCount";
+import { getDefaultClassroomResourceProfile } from "../../../../../../classroomResource/Registry";
 
 const namespace =
     "[api][api-v1][api-v1-user][api-v1-user-deleteAccount][api-v1-user-deleteAccount-utils][utils]";
@@ -22,6 +23,10 @@ const createRoom = async (userUUID: string, roomStatus: RoomStatus): Promise<voi
 
     await Promise.all([
         RoomDAO().insert({
+            rtc_channel_name: roomUUID,
+            classroom_resource_profile_key: getDefaultClassroomResourceProfile().key,
+            resource_binding_source: "test",
+            resource_bound_at: new Date(),
             periodic_uuid: "",
             owner_uuid: userUUID,
             title: v4(),

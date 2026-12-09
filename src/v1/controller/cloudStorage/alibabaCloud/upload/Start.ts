@@ -12,6 +12,11 @@ import { AbstractController } from "../../../../../abstract/controller";
 import { Controller } from "../../../../../decorator/Controller";
 import { aliGreenText } from "../../../../utils/AliGreen";
 import { ControllerError } from "../../../../../error/ControllerError";
+import { getUserEntitlements } from "../../../../../classroomResource/BillingEntitlementClient";
+import {
+    releaseCloudStorageUpload,
+    reserveCloudStorageUpload,
+} from "../../../../../classroomResource/CloudStorageQuotaReservation";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -41,6 +46,7 @@ export class AlibabaCloudUploadStart extends AbstractController<RequestType, Res
     public async execute(): Promise<Response<ResponseType>> {
         const { fileName, fileSize } = this.body;
         const userUUID = this.userUUID;
+        const entitlement = await getUserEntitlements(userUUID);
 
         if (await aliGreenText.textNonCompliant(fileName)) {
             throw new ControllerError(ErrorCode.NonCompliant);
@@ -60,7 +66,11 @@ export class AlibabaCloudUploadStart extends AbstractController<RequestType, Res
                 };
             }
 
-            const { totalUsage, fail } = await checkTotalUsage(userUUID, fileSize);
+            const { totalUsage, fail } = await checkTotalUsage(
+                userUUID,
+                fileSize,
+                entitlement.cloudStorageQuotaBytes,
+            );
 
             if (fail) {
                 return {
@@ -77,7 +87,7 @@ export class AlibabaCloudUploadStart extends AbstractController<RequestType, Res
                 return accFileSize + (Number(currentFileSize) || 0);
             }, Promise.resolve(totalUsage));
 
-            if (uploadingFileTotalSize > CloudStorage.totalSize) {
+            if (uploadingFileTotalSize > entitlement.cloudStorageQuotaBytes) {
                 return {
                     status: Status.Failed,
                     code: ErrorCode.NotEnoughTotalUsage,
@@ -86,17 +96,38 @@ export class AlibabaCloudUploadStart extends AbstractController<RequestType, Res
         }
 
         const fileUUID = v4();
+        const currentUsage = (
+            await checkTotalUsage(userUUID, 0, entitlement.cloudStorageQuotaBytes)
+        ).totalUsage;
+        if (
+            !(await reserveCloudStorageUpload(
+                userUUID,
+                fileUUID,
+                currentUsage,
+                fileSize,
+                entitlement.cloudStorageQuotaBytes,
+                60,
+            ))
+        ) {
+            return { status: Status.Failed, code: ErrorCode.NotEnoughTotalUsage };
+        }
         const filePath = getFilePath(fileName, fileUUID);
         const { policy, signature } = policyTemplate(fileName, filePath, fileSize);
 
-        await RedisService.hmset(
-            RedisKey.cloudStorageFileInfo(userUUID, fileUUID),
-            {
-                fileName,
-                fileSize: String(fileSize),
-            },
-            60,
-        );
+        try {
+            await RedisService.hmset(
+                RedisKey.cloudStorageFileInfo(userUUID, fileUUID),
+                {
+                    fileName,
+                    fileSize: String(fileSize),
+                    quotaBytes: String(entitlement.cloudStorageQuotaBytes),
+                },
+                60,
+            );
+        } catch (error) {
+            await releaseCloudStorageUpload(userUUID, fileUUID);
+            throw error;
+        }
 
         return {
             status: Status.Success,

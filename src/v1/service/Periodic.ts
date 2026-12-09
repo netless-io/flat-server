@@ -7,6 +7,7 @@ import { whiteboardCreateRoom } from "../utils/request/whiteboard/WhiteboardRequ
 import cryptoRandomString from "crypto-random-string";
 import { Region } from "../../constants/Project";
 import { getClassroomResourceProfile } from "../../classroomResource/Registry";
+import { initialRTCChannelName } from "../../classroomResource/RTCChannel";
 
 export type NextPeriodicRoomInfo = Pick<
     RoomPeriodicModel,
@@ -63,6 +64,7 @@ export const updateNextPeriodicRoomInfo = async ({
             room_status: RoomStatus.Idle,
             room_uuid: fake_room_uuid,
             whiteboard_room_uuid: await whiteboardCreateRoom(region, profile),
+            rtc_channel_name: initialRTCChannelName(fake_room_uuid, profile),
             classroom_resource_profile_key,
             resource_binding_source: "periodic_inherited",
             resource_bound_at: new Date(),

@@ -19,14 +19,17 @@ initializeDataSource(test, namespace);
 
 test(`${namespace} - totalUsage`, async ava => {
     const { t, releaseRunner } = await useTransaction();
-    const { createCloudStorageConfigs } = testService(t);
+    const { createCS } = testService(t);
 
-    const { userUUID, totalUsage } = await createCloudStorageConfigs.quick();
+    const userUUID = v4();
+    const [first, second] = await createCS.createFiles(userUUID, "/", 2);
+    await cloudStorageFilesDAO.update(t, { file_size: 10 }, { file_uuid: first.fileUUID });
+    await cloudStorageFilesDAO.update(t, { file_size: 20 }, { file_uuid: second.fileUUID });
 
     const cloudStorageInfoSVC = new CloudStorageInfoService(ids(), t, userUUID);
     const totalUsageBySVC = await cloudStorageInfoSVC.totalUsage();
 
-    ava.is(totalUsage, totalUsageBySVC);
+    ava.is(totalUsageBySVC, 30);
 
     await releaseRunner();
 });
@@ -147,11 +150,13 @@ test(`${namespace} - list - empty`, async ava => {
 
 test(`${namespace} - listFilesAndTotalUsageByUserUUID`, async ava => {
     const { t, releaseRunner } = await useTransaction();
-    const { createCloudStorageConfigs, createCS } = testService(t);
+    const { createCS } = testService(t);
 
     const userUUID = v4();
-    const { totalUsage } = await createCloudStorageConfigs.fixedUserUUID(userUUID);
     const [f1, f2, f3] = await createCS.createFiles(userUUID, "/", 3);
+    await cloudStorageFilesDAO.update(t, { file_size: 10 }, { file_uuid: f1.fileUUID });
+    await cloudStorageFilesDAO.update(t, { file_size: 20 }, { file_uuid: f2.fileUUID });
+    await cloudStorageFilesDAO.update(t, { file_size: 30 }, { file_uuid: f3.fileUUID });
 
     const cloudStorageInfoSVC = new CloudStorageInfoService(ids(), t, userUUID);
     const result = await cloudStorageInfoSVC.listFilesAndTotalUsageByUserUUID({
@@ -161,7 +166,7 @@ test(`${namespace} - listFilesAndTotalUsageByUserUUID`, async ava => {
         directoryPath: "/",
     });
 
-    ava.is(result.totalUsage, totalUsage);
+    ava.is(result.totalUsage, 60);
     ava.is(result.files.length, 3);
     ava.is(result.files[0].fileUUID, f1.fileUUID);
     ava.is(result.files[1].fileUUID, f2.fileUUID);

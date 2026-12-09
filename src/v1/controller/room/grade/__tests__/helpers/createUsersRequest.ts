@@ -8,6 +8,7 @@ import { Region } from "../../../../../../constants/Project";
 import cryptoRandomString from "crypto-random-string";
 import { SetGrade } from "../../Set";
 import { GetGrade } from "../../Get";
+import { getDefaultClassroomResourceProfile } from "../../../../../../classroomResource/Registry";
 
 export const createUsersRequest = (
     body: {
@@ -34,10 +35,14 @@ export const createRoom = async (
     ownerUUID: string,
     roomUUID: string,
     roomStatus: RoomStatus = RoomStatus.Stopped,
-    beginTime?: Date
+    beginTime?: Date,
 ): Promise<void> => {
     await RoomDAO().insert({
         room_uuid: roomUUID,
+        rtc_channel_name: roomUUID,
+        classroom_resource_profile_key: getDefaultClassroomResourceProfile().key,
+        resource_binding_source: "test",
+        resource_bound_at: new Date(),
         periodic_uuid: "",
         room_status: roomStatus,
         begin_time: beginTime || new Date(),
@@ -77,14 +82,11 @@ export const createRoomUser = async (roomUUID: string, count: number): Promise<s
     return usersUUID;
 };
 
-
-export const setUserGradeRequest = (
-    body: {
-        roomUUID: string;
-        userUUID: string;
-        grade: number;
-    },
-): SetGrade => {
+export const setUserGradeRequest = (body: {
+    roomUUID: string;
+    userUUID: string;
+    grade: number;
+}): SetGrade => {
     const logger = new Logger<any>("test", {}, []);
 
     return new SetGrade({
@@ -99,12 +101,7 @@ export const setUserGradeRequest = (
     } as ControllerClassParams);
 };
 
-export const getUserGradeRequest = (
-    body: {
-        roomUUID: string;
-        userUUID: string;
-    },
-): GetGrade => {
+export const getUserGradeRequest = (body: { roomUUID: string; userUUID: string }): GetGrade => {
     const logger = new Logger<any>("test", {}, []);
 
     return new GetGrade({

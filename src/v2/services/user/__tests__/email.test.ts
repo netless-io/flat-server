@@ -13,6 +13,8 @@ import { useTransaction } from "../../../__tests__/helpers/db/query-runner";
 import { initializeDataSource } from "../../../__tests__/helpers/db/test-hooks";
 import { ids } from "../../../__tests__/helpers/fastify/ids";
 import { UserEmailService } from "../email";
+import { ossClient } from "../../../../v1/controller/cloudStorage/alibabaCloud/Utils";
+import sinon from "sinon";
 
 const namespace = "v2.services.user.email";
 initializeDataSource(test, namespace);
@@ -79,8 +81,10 @@ test(`${namespace} - user email already registered`, async ava => {
     await releaseRunner();
 });
 
-test(`${namespace} - user email register success`, async ava => {
+test.serial(`${namespace} - user email register success`, async ava => {
     const { t, releaseRunner } = await useTransaction();
+    const copy = sinon.stub(ossClient, "copy").resolves({} as any);
+    ava.teardown(() => copy.restore());
 
     const email = `${v4()}@test.com`;
     RedisService.set(RedisKey.emailRegisterOrReset(email), "666666", MessageExpirationSecond);

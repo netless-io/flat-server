@@ -79,6 +79,10 @@ export class RoomModel extends Content {
     })
     whiteboard_room_uuid: string;
 
+    @Index("rooms_rtc_channel_name_uindex", { unique: true })
+    @Column({ type: "varchar", length: 64, nullable: true })
+    rtc_channel_name: string | null;
+
     @Index("rooms_classroom_resource_profile_index")
     @Column({
         length: 64,

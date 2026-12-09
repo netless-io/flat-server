@@ -35,6 +35,10 @@ import { RoomPeriodicConfigModel } from "./model/room/RoomPeriodicConfig";
 import { RoomRecordModel } from "./model/room/RoomRecord";
 import { assertClassroomResourceBindingIntegrity } from "./classroomResource/BindingIntegrity";
 import { BindingMigrationRequest, migrateRoomBinding } from "./classroomResource/BindingMigration";
+import { registerInternalFactRoutes } from "./internalFacts/routes";
+import { roomRecordingFactWhere } from "./internalFacts/legacyRecordingReadiness";
+import { reconcileLegacyRTCChannelNames } from "./classroomResource/RTCChannel";
+import { listProviderAccountPublicConfigs } from "./classroomResource/ProviderAccountRegistry";
 
 const app = fastify({
     caseSensitive: true,
@@ -85,6 +89,8 @@ app.get("/health-check", async (_req, reply) => {
     return reply.code(200).send();
 });
 
+registerInternalFactRoutes(app);
+
 app.get<{ Params: { key: string } }>(
     "/v1/internal/classroom-resources/profiles/:key/health",
     async (request, reply) => {
@@ -122,6 +128,41 @@ app.get("/v1/internal/classroom-resources/profiles", async (request, reply) => {
     return reply.code(200).send({
         status: 0,
         data: listClassroomResourcePublicConfigs(),
+    });
+});
+
+app.get("/v1/internal/classroom-resources/provider-accounts", async (request, reply) => {
+    const configuredToken = ClassroomResources?.billing_internal_token;
+    if (!configuredToken || request.headers["x-internal-token"] !== configuredToken) {
+        return reply.code(401).send({ status: 1, message: "unauthorized" });
+    }
+    return reply.code(200).send({
+        status: 0,
+        data: listProviderAccountPublicConfigs(),
+    });
+});
+
+app.get("/v1/internal/users/:uuid/storage-usage", async (request, reply) => {
+    const configuredToken = ClassroomResources.billing_internal_token;
+    if (!configuredToken || request.headers["x-internal-token"] !== configuredToken) {
+        return reply.code(401).send({ status: 1, message: "internal unauthorized" });
+    }
+    const userUUID = String((request.params as { uuid?: string }).uuid || "").trim();
+    if (!userUUID) {
+        return reply.code(400).send({ status: 1, message: "user UUID is required" });
+    }
+    const rows = (await dataSource.query(
+        `SELECT COALESCE(SUM(files.file_size), 0) AS usedBytes
+		   FROM cloud_storage_user_files user_files
+		   JOIN cloud_storage_files files ON files.file_uuid = user_files.file_uuid
+		  WHERE user_files.user_uuid = ?
+		    AND user_files.is_delete = 0
+		    AND files.is_delete = 0`,
+        [userUUID],
+    )) as Array<{ usedBytes: string | number }>;
+    return reply.send({
+        status: 0,
+        data: { userUUID, usedBytes: Number(rows[0]?.usedBytes || 0) },
     });
 });
 
@@ -166,13 +207,14 @@ app.get<{ Params: { uuid: string } }>(
                 [room.room_uuid],
             )) as Array<Record<string, unknown>>;
             const recordings = await dataSource.getRepository(RoomRecordModel).find({
-                where: { room_uuid: room.room_uuid },
+                where: roomRecordingFactWhere(room.room_uuid),
                 order: { created_at: "DESC" },
             });
             const providerMigrations = await dataSource.query(
                 `SELECT operation_id AS operationID,
 				        source_profile_key AS sourceProfileKey,
-				        target_profile_key AS targetProfileKey,
+					target_profile_key AS targetProfileKey,
+					target_rtc_channel_name AS targetRTCChannelName,
 				        reason, operator_uuid AS operatorUUID, status,
 				        migrated_at AS migratedAt, created_at AS createdAt
 				   FROM classroom_resource_binding_migrations
@@ -188,6 +230,7 @@ app.get<{ Params: { uuid: string } }>(
                     objectUUID: room.room_uuid,
                     ownerUUID: room.owner_uuid,
                     resourceProfileKey: room.classroom_resource_profile_key,
+                    rtcChannelName: room.rtc_channel_name || room.room_uuid,
                     bindingSource: room.resource_binding_source,
                     boundAt: room.resource_bound_at,
                     classroomResource: getClassroomResourcePublicConfig(
@@ -201,6 +244,7 @@ app.get<{ Params: { uuid: string } }>(
                         resourceID: recording.agora_resource_id,
                         sid: recording.agora_sid,
                         status: recording.recording_status,
+                        updatedAt: recording.updated_at,
                         storageBucket: recording.recording_storage_bucket,
                         storagePrefix: recording.recording_storage_prefix,
                         beginTime: recording.begin_time,
@@ -268,6 +312,7 @@ app.post<{ Params: { uuid: string }; Body: BindingMigrationRequest }>(
 
 void orm()
     .then(async dataSource => {
+        await reconcileLegacyRTCChannelNames(dataSource);
         await assertClassroomResourceBindingIntegrity(dataSource);
         await Promise.all([
             app.register(cookie),

@@ -9,7 +9,6 @@ import { RedisKey } from "../../../../../utils/Redis";
 import { v4 } from "uuid";
 import { stub } from "sinon";
 import * as sl from "../../../../service-locator";
-import { successJSON } from "../../../internal/utils/response-json";
 import { userUploadAvatarFinish } from "../finish";
 
 const namespace = "v2.controllers.user.upload-avatar.finish";
@@ -50,7 +49,12 @@ test.serial(`${namespace} - finish`, async ava => {
     });
 
     ava.is(resp.statusCode, 200);
-    ava.deepEqual(resp.json(), successJSON({}));
+    const body = resp.json();
+    ava.is(body.status, 0);
+    ava.regex(
+        body.data.avatarURL,
+        new RegExp(`^x/cloud-storage/.+/${fileUUID}/${fileUUID}\\.png$`),
+    );
 
     useOnceService.restore();
 });

@@ -2,6 +2,7 @@ import { DAOImplement } from "./Implement";
 import { RoomModel } from "../model/room/Room";
 import { DAO } from "./Type";
 import { RoomUserModel } from "../model/room/RoomUser";
+import { RoomUserSessionModel } from "../model/room/RoomUserSession";
 import { UserModel } from "../model/user/User";
 import { UserWeChatModel } from "../model/user/WeChat";
 import { RoomPeriodicConfigModel } from "../model/room/RoomPeriodicConfig";
@@ -43,11 +44,17 @@ export const UserSensitiveDAO = DAOImplement(UserSensitiveModel) as ReturnType<
 
 export const UserPmiDAO = DAOImplement(UserPmiModel) as ReturnType<DAO<UserPmiModel>>;
 
-export const UserAgreementDAO = DAOImplement(UserAgreementModel) as ReturnType<DAO<UserAgreementModel>>;
+export const UserAgreementDAO = DAOImplement(UserAgreementModel) as ReturnType<
+    DAO<UserAgreementModel>
+>;
 
 export const RoomDAO = DAOImplement(RoomModel) as ReturnType<DAO<RoomModel>>;
 
 export const RoomUserDAO = DAOImplement(RoomUserModel) as ReturnType<DAO<RoomUserModel>>;
+
+export const RoomUserSessionDAO = DAOImplement(RoomUserSessionModel) as ReturnType<
+    DAO<RoomUserSessionModel>
+>;
 
 export const RoomPeriodicConfigDAO = DAOImplement(RoomPeriodicConfigModel) as ReturnType<
     DAO<RoomPeriodicConfigModel>

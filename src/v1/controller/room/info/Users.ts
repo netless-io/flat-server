@@ -8,6 +8,7 @@ import { Controller } from "../../../../decorator/Controller";
 import { AbstractController } from "../../../../abstract/controller";
 import { dataSource } from "../../../../thirdPartyService/TypeORMService";
 import { generateAvatar } from "../../../../utils/Avatar";
+import { validate as validateUUID, version as uuidVersion } from "uuid";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -27,7 +28,6 @@ export class UserInfo extends AbstractController<RequestType, ResponseType> {
                     type: "array",
                     items: {
                         type: "string",
-                        format: "uuid-v4",
                     },
                     minItems: 1,
                     nullable: true,
@@ -38,6 +38,9 @@ export class UserInfo extends AbstractController<RequestType, ResponseType> {
 
     public async execute(): Promise<Response<ResponseType>> {
         const { roomUUID, usersUUID } = this.body;
+        const validUsersUUID = usersUUID?.filter(
+            value => validateUUID(value) && uuidVersion(value) === 4,
+        );
         const userUUID = this.userUUID;
 
         const roomUserInfo = await RoomUserDAO().findOne(["id"], {
@@ -65,22 +68,36 @@ export class UserInfo extends AbstractController<RequestType, ResponseType> {
             })
             .andWhere("ru.is_delete = false");
 
-        if (usersUUID) {
+        if (usersUUID && validUsersUUID?.length === 0) {
+            return {
+                status: Status.Success,
+                data: {},
+            };
+        }
+
+        if (validUsersUUID) {
             roomUsersInfoBasic.andWhere("ru.user_uuid IN (:...usersUUID)", {
-                usersUUID,
+                usersUUID: validUsersUUID,
             });
         }
 
         const roomUsersInfo = await roomUsersInfoBasic.getRawMany<RoomUsersInfo>();
 
         const result: ResponseType = {};
-        for (const { user_name, user_uuid, rtc_uid, avatar_url, is_delete, grade } of roomUsersInfo) {
+        for (const {
+            user_name,
+            user_uuid,
+            rtc_uid,
+            avatar_url,
+            is_delete,
+            grade,
+        } of roomUsersInfo) {
             result[user_uuid] = {
                 fake: user_name === null,
                 name: user_name || user_uuid.slice(-8),
                 rtcUID: is_delete ? -1 : Number(rtc_uid),
                 avatarURL: avatar_url || generateAvatar(user_uuid),
-                grade
+                grade,
             };
         }
 
@@ -114,4 +131,5 @@ type ResponseType = {
 
 type Nullable<T> = { [P in keyof T]: T[P] | null };
 
-type RoomUsersInfo = Pick<RoomUserModel, "rtc_uid" | "user_uuid" | "grade"> & Nullable<Pick<UserModel, "user_name" | "avatar_url" | "is_delete">>;
+type RoomUsersInfo = Pick<RoomUserModel, "rtc_uid" | "user_uuid" | "grade"> &
+    Nullable<Pick<UserModel, "user_name" | "avatar_url" | "is_delete">>;

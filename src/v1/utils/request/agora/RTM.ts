@@ -1,7 +1,6 @@
 import { ax } from "../../Axios";
 import { ClassroomResourceProfile } from "../../../../classroomResource/Registry";
 
-
 export interface SendChannelMessageResult {
     code: "message_sent";
     request_id: string;
@@ -22,7 +21,7 @@ export const agoraSendChannelMessage = async (
     };
 
     const response = await ax.post(
-        `https://api.agora.io/dev/v2/project/${profile.agora.appId}/rtm/users/${uid}/channel_messages`,
+        `https://api.agora.io/dev/v2/project/${profile.messagingAgora.appId}/rtm/users/${uid}/channel_messages`,
         {
             channel_name: channel,
             enable_historical_messaging: false,

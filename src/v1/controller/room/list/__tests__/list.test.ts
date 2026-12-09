@@ -2,11 +2,18 @@ import test from "ava";
 import { dataSource } from "../../../../../thirdPartyService/TypeORMService";
 import { v4 } from "uuid";
 import { ResponseType } from "../index";
-import { addDays, addHours, addMinutes, startOfDay, subMinutes } from "date-fns/fp";
+import { addDays, addHours, addMinutes } from "date-fns/fp";
 import { ListType, RoomStatus, RoomType } from "../../../../../model/room/Constants";
 import { Gender, Region, Status } from "../../../../../constants/Project";
 import cryptoRandomString from "crypto-random-string";
-import { RoomDAO, RoomRecordDAO, RoomUserDAO, UserDAO } from "../../../../../dao";
+import {
+    RoomDAO,
+    RoomRecordDAO,
+    RoomUserDAO,
+    RoomUserSessionDAO,
+    UserDAO,
+} from "../../../../../dao";
+import { RoomUserSessionStatus } from "../../../../../model/room/RoomUserSession";
 import { ResponseSuccess } from "../../../../../types/Server";
 import { isASC, isDESC } from "./helpers/sort";
 import { roomIsIdle } from "../../utils/RoomStatus";
@@ -15,9 +22,16 @@ import { ErrorCode } from "../../../../../ErrorCode";
 import RedisService from "../../../../../thirdPartyService/RedisService";
 import { RedisKey } from "../../../../../utils/Redis";
 import { generateInviteCode } from "../../utils/GenerateInviteCode";
-import { RoomModel } from "../../../../../model/room/Room";
+import { generateAvatar } from "../../../../../utils/Avatar";
+import { getDefaultClassroomResourceProfile } from "../../../../../classroomResource/Registry";
 
 const namespace = "[api][api-v1][api-v1-room][api-v1-room-list]";
+const testResourceBinding = () => ({
+    rtc_channel_name: v4(),
+    classroom_resource_profile_key: getDefaultClassroomResourceProfile().key,
+    resource_binding_source: "test",
+    resource_bound_at: new Date(),
+});
 
 test.before(`${namespace} - initialize dataSource`, async () => {
     await dataSource.initialize();
@@ -33,6 +47,7 @@ test(`${namespace} - list history normal`, async ava => {
     const fakeRoomsData = new Array(60).fill(1).map((_v, i) => {
         const beginTime = addHours(i + 1)(Date.now());
         return {
+            ...testResourceBinding(),
             room_uuid: v4(),
             periodic_uuid: "",
             owner_uuid: userUUID,
@@ -53,6 +68,7 @@ test(`${namespace} - list history normal`, async ava => {
     const fakeRoomRecordData = fakeRoomsData
         .map(room => ({
             room_uuid: room.room_uuid,
+            classroom_resource_profile_key: getDefaultClassroomResourceProfile().key,
             begin_time: room.begin_time,
             end_time: room.end_time,
         }))
@@ -72,23 +88,18 @@ test(`${namespace} - list history normal`, async ava => {
         RoomRecordDAO().insert(fakeRoomRecordData),
     ]);
 
-    await dataSource.createQueryBuilder().update(RoomModel).set({has_record: true}).where("room_uuid in (:ids)", {ids: fakeRoomRecordData.map(room => room.room_uuid)}).execute()
-
     const historyList = createList(ListType.History, userUUID);
 
     const result = (await historyList.execute()) as ResponseSuccess<ResponseType>;
 
     ava.is(result.status, Status.Success);
     ava.is(result.data.length, 50);
+    ava.true(result.data.every(room => room.ownerAvatarURL === generateAvatar(userUUID)));
 
-    const hasRecordRooms = result.data
-        .filter(room => room.hasRecord)
-        .map(room => room.roomUUID)
-        .sort();
-
-    ava.is(fakeRoomRecordData.length, hasRecordRooms.length)
-
-    ava.deepEqual(fakeRoomRecordData.map(room => room.room_uuid).sort(), hasRecordRooms);
+    ava.false(
+        result.data.some(room => Object.prototype.hasOwnProperty.call(room, "hasRecord")),
+        "Flat room history must not expose Billing replay/recording facts",
+    );
 
     ava.true(
         isDESC(result.data.map(room => room.beginTime.valueOf())),
@@ -100,6 +111,7 @@ test(`${namespace} - list history duplicate data`, async ava => {
     const userUUID = v4();
 
     const fakeRoomsData = {
+        ...testResourceBinding(),
         room_uuid: v4(),
         periodic_uuid: "",
         owner_uuid: userUUID,
@@ -118,6 +130,7 @@ test(`${namespace} - list history duplicate data`, async ava => {
     };
     const fakeRoomRecordData = new Array(2).fill(1).map(() => ({
         room_uuid: fakeRoomsData.room_uuid,
+        classroom_resource_profile_key: getDefaultClassroomResourceProfile().key,
         begin_time: fakeRoomsData.begin_time,
         end_time: fakeRoomsData.end_time,
     }));
@@ -145,12 +158,82 @@ test(`${namespace} - list history duplicate data`, async ava => {
     ava.is(result.data.length, 1);
 });
 
+test(`${namespace} - history ignores roster-only users and includes admitted users`, async ava => {
+    const ownerUUID = v4();
+    const studentUUID = v4();
+    const roomUUID = v4();
+    const beginTime = new Date();
+
+    await UserDAO().insert([
+        {
+            user_uuid: ownerUUID,
+            gender: Gender.Man,
+            avatar_url: "",
+            user_name: "history_owner",
+            user_password: "",
+        },
+        {
+            user_uuid: studentUUID,
+            gender: Gender.Woman,
+            avatar_url: "",
+            user_name: "history_student",
+            user_password: "",
+        },
+    ]);
+    await RoomDAO().insert({
+        ...testResourceBinding(),
+        room_uuid: roomUUID,
+        periodic_uuid: "",
+        owner_uuid: ownerUUID,
+        title: "roster is not attendance",
+        room_type: RoomType.SmallClass,
+        room_status: RoomStatus.Stopped,
+        begin_time: beginTime,
+        end_time: addMinutes(30)(beginTime),
+        whiteboard_room_uuid: v4().replace("-", ""),
+        region: Region.CN_HZ,
+    });
+    await RoomUserDAO().insert({
+        room_uuid: roomUUID,
+        user_uuid: studentUUID,
+        rtc_uid: cryptoRandomString({ length: 6, type: "numeric" }),
+    });
+
+    const rosterOnlyResult = (await createList(
+        ListType.History,
+        studentUUID,
+    ).execute()) as ResponseSuccess<ResponseType>;
+    ava.false(rosterOnlyResult.data.some(room => room.roomUUID === roomUUID));
+
+    await RoomUserSessionDAO().insert({
+        session_uuid: v4(),
+        room_uuid: roomUUID,
+        periodic_uuid: "",
+        user_uuid: studentUUID,
+        status: RoomUserSessionStatus.Admitted,
+        admitted_at: new Date(),
+    });
+
+    const admittedResult = (await createList(
+        ListType.History,
+        studentUUID,
+    ).execute()) as ResponseSuccess<ResponseType>;
+    ava.true(admittedResult.data.some(room => room.roomUUID === roomUUID));
+
+    const ownerResult = (await createList(
+        ListType.History,
+        ownerUUID,
+    ).execute()) as ResponseSuccess<ResponseType>;
+    ava.true(ownerResult.data.some(room => room.roomUUID === roomUUID));
+});
+
 test(`${namespace} - list all normal`, async ava => {
     const userUUID = v4();
 
     const fakeRoomsData = new Array(30).fill(1).map((_v, i) => {
         const beginTime = addHours(i + 1)(Date.now());
         return {
+            ...testResourceBinding(),
             room_uuid: v4(),
             periodic_uuid: "",
             owner_uuid: userUUID,
@@ -202,17 +285,19 @@ test(`${namespace} - list today normal`, async ava => {
     const fakeRoomsData = new Array(30).fill(1).map((_v, i) => {
         const beginTime = (() => {
             if (i < 20) {
-                const basicResult = addMinutes((i + 1) * 10)(startOfDay(Date.now()));
-
-                const timezoneOffset = new Date().getTimezoneOffset();
-                return timezoneOffset < 0
-                    ? addMinutes(Math.abs(timezoneOffset))(basicResult)
-                    : subMinutes(Math.abs(timezoneOffset))(basicResult);
+                const now = new Date();
+                const utcStart = Date.UTC(
+                    now.getUTCFullYear(),
+                    now.getUTCMonth(),
+                    now.getUTCDate(),
+                );
+                return addMinutes((i + 1) * 10)(utcStart);
             }
             return addDays(i)(Date.now());
         })();
 
         return {
+            ...testResourceBinding(),
             room_uuid: v4(),
             periodic_uuid: "",
             owner_uuid: i < 15 ? userUUID : v4(),
@@ -263,6 +348,7 @@ test(`${namespace} - list periodic normal`, async ava => {
     const fakeRoomsData = new Array(10).fill(1).map((_v, i) => {
         const beginTime = addHours(i + 1)(Date.now());
         return {
+            ...testResourceBinding(),
             room_uuid: v4(),
             periodic_uuid: i < 5 ? v4() : "",
             owner_uuid: i < 3 ? userUUID : v4(),
@@ -336,6 +422,7 @@ test(`${namespace} - has inviteCode`, async ava => {
             }
 
             return {
+                ...testResourceBinding(),
                 room_uuid: isEven ? roomUUIDs[i] : v4(),
                 periodic_uuid: isEven ? "" : roomUUIDs[i],
                 owner_uuid: userUUID,

@@ -7,7 +7,6 @@ import {
     RoomPeriodicConfigDAO,
     RoomPeriodicDAO,
     RoomPeriodicUserDAO,
-    RoomRecordDAO,
 } from "../../../../dao";
 import { LessThan, MoreThan, Not } from "typeorm";
 import { AbstractController } from "../../../../abstract/controller";
@@ -145,10 +144,6 @@ export class PeriodicSubRoomInfo extends AbstractController<RequestType, Respons
             };
         })();
 
-        const recordInfo = await RoomRecordDAO().findOne(["id"], {
-            room_uuid: roomUUID,
-        });
-
         return {
             status: Status.Success,
             data: {
@@ -159,7 +154,6 @@ export class PeriodicSubRoomInfo extends AbstractController<RequestType, Respons
                     roomType: room_type,
                     roomStatus: room_status,
                     ownerUUID: owner_uuid,
-                    hasRecord: !!recordInfo,
                     region,
                     inviteCode: await getInviteCode(periodicUUID, this.logger),
                 },
@@ -184,7 +178,6 @@ export class PeriodicSubRoomInfo extends AbstractController<RequestType, Respons
                 "room_status",
                 "owner_uuid",
                 "region",
-                "has_record",
             ],
             {
                 room_uuid: this.body.roomUUID,
@@ -203,7 +196,6 @@ export class PeriodicSubRoomInfo extends AbstractController<RequestType, Respons
             room_status: roomStatus,
             owner_uuid: ownerUUID,
             region,
-            has_record,
         } = roomInfo;
 
         return {
@@ -216,7 +208,6 @@ export class PeriodicSubRoomInfo extends AbstractController<RequestType, Respons
                     roomType,
                     roomStatus,
                     ownerUUID,
-                    hasRecord: has_record,
                     region,
                     inviteCode: this.body.roomUUID,
                 },
@@ -249,7 +240,6 @@ interface ResponseType {
         roomType: RoomType;
         roomStatus: RoomStatus;
         ownerUUID: string;
-        hasRecord: boolean;
         region: Region;
         inviteCode: string;
     };

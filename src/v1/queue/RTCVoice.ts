@@ -110,10 +110,14 @@ export class RTCVoiceQueue {
 export const rtcVoiceQueue = new RTCVoiceQueue();
 
 class RTCVoice {
+    private rtcChannelName: string;
+
     constructor(
         private readonly data: JobData,
         private readonly logger: Logger<LoggerRTCVoice>,
-    ) {}
+    ) {
+        this.rtcChannelName = data.roomUUID;
+    }
 
     public async handler(): Promise<RTCVoiceStatus> {
         const roomInfo = await RTCVoice.roomInfo(this.data.roomUUID);
@@ -126,6 +130,10 @@ class RTCVoice {
         if (profile.rtcProvider !== "agora") {
             return { nextStatus: "Break" };
         }
+        if (roomInfo.resource_binding_source === "provider_migration_switching") {
+            return { nextStatus: "Break" };
+        }
+        this.rtcChannelName = roomInfo.rtc_channel_name || this.data.roomUUID;
 
         switch (this.data.status) {
             case "Start": {
@@ -209,7 +217,7 @@ class RTCVoice {
             {
                 ...this.agoraBasicReqData,
                 clientRequest: {
-                    token: await getRTCToken(this.data.roomUUID, AGORA_VOICE_UID, profile),
+                    token: await getRTCToken(this.rtcChannelName, AGORA_VOICE_UID, profile),
                     recordingConfig: {
                         channelType: roomType === RoomType.BigClass ? 1 : 0,
                         streamTypes: 0,
@@ -313,11 +321,28 @@ class RTCVoice {
 
     private static async roomInfo(
         roomUUID: string,
-    ): Promise<Pick<RoomModel, "room_type" | "classroom_resource_profile_key"> | undefined> {
-        const result = await RoomDAO().findOne(["room_type", "classroom_resource_profile_key"], {
-            room_uuid: roomUUID,
-            room_status: Not(RoomStatus.Stopped),
-        });
+    ): Promise<
+        | Pick<
+              RoomModel,
+              | "room_type"
+              | "classroom_resource_profile_key"
+              | "resource_binding_source"
+              | "rtc_channel_name"
+          >
+        | undefined
+    > {
+        const result = await RoomDAO().findOne(
+            [
+                "room_type",
+                "classroom_resource_profile_key",
+                "resource_binding_source",
+                "rtc_channel_name",
+            ],
+            {
+                room_uuid: roomUUID,
+                room_status: Not(RoomStatus.Stopped),
+            },
+        );
 
         return result;
     }
@@ -325,7 +350,7 @@ class RTCVoice {
     private get agoraBasicReqData(): { uid: string; cname: string } {
         return {
             uid: String(AGORA_VOICE_UID),
-            cname: this.data.roomUUID,
+            cname: this.rtcChannelName,
         };
     }
 }

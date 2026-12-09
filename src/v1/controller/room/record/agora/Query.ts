@@ -1,7 +1,7 @@
 import { FastifySchema, Response, ResponseError } from "../../../../../types/Server";
 import { Status } from "../../../../../constants/Project";
 import { ErrorCode } from "../../../../../ErrorCode";
-import { RoomDAO, RoomRecordDAO } from "../../../../../dao";
+import { RoomDAO } from "../../../../../dao";
 import { roomIsRunning } from "../../utils/RoomStatus";
 import {
     AgoraCloudRecordParamsType,
@@ -12,7 +12,10 @@ import { AbstractController } from "../../../../../abstract/controller";
 import { Controller } from "../../../../../decorator/Controller";
 import RedisService from "../../../../../thirdPartyService/RedisService";
 import { RedisKey } from "../../../../../utils/Redis";
+import { assertBillingInternalRequest } from "../../../../../classroomResource/BillingInternalRequest";
 import { getClassroomResourceProfile } from "../../../../../classroomResource/Registry";
+import { isAgoraRecordingWorkerMissing } from "../../../../../classroomResource/AgoraRecordingError";
+import { isRecordingProvider } from "../../../../../classroomResource/RecordingProvider";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -50,13 +53,17 @@ export class RecordAgoraQuery extends AbstractController<RequestType, ResponseTy
     public async execute(): Promise<
         Response<AgoraCloudRecordQueryResponse<"string" | "json" | undefined>>
     > {
+        assertBillingInternalRequest(this.req);
         const { roomUUID, agoraParams } = this.body;
         const userUUID = this.userUUID;
 
-        const roomInfo = await RoomDAO().findOne(["room_status"], {
-            room_uuid: roomUUID,
-            owner_uuid: userUUID,
-        });
+        const roomInfo = await RoomDAO().findOne(
+            ["room_status", "classroom_resource_profile_key"],
+            {
+                room_uuid: roomUUID,
+                owner_uuid: userUUID,
+            },
+        );
 
         if (roomInfo === undefined) {
             return {
@@ -72,20 +79,12 @@ export class RecordAgoraQuery extends AbstractController<RequestType, ResponseTy
             };
         }
 
-        const record = await RoomRecordDAO().findOne(
-            ["classroom_resource_profile_key", "agora_resource_id", "agora_sid"],
-            { room_uuid: roomUUID, agora_sid: agoraParams.sid },
-        );
-        if (!record || (record.agora_resource_id && record.agora_resource_id !== agoraParams.resourceid)) {
+        const profile = getClassroomResourceProfile(roomInfo.classroom_resource_profile_key);
+        if (!isRecordingProvider(profile, "agora")) {
             return { status: Status.Failed, code: ErrorCode.RecordNotFound };
         }
-        const profile = getClassroomResourceProfile(record.classroom_resource_profile_key);
-        const serverParams = {
-            ...agoraParams,
-            resourceid: record.agora_resource_id || agoraParams.resourceid,
-            sid: record.agora_sid,
-        };
-        const agoraResponse = await agoraCloudRecordQueryRequest(serverParams, profile);
+
+        const agoraResponse = await agoraCloudRecordQueryRequest(agoraParams, profile);
 
         const { serverResponse } = agoraResponse;
         const isRecording = 1 <= serverResponse.status && serverResponse.status <= 5;
@@ -111,6 +110,9 @@ export class RecordAgoraQuery extends AbstractController<RequestType, ResponseTy
     }
 
     public errorHandler(error: Error): ResponseError {
+        if (isAgoraRecordingWorkerMissing(error)) {
+            return { status: Status.Failed, code: ErrorCode.RecordNotFound };
+        }
         return this.autoHandlerError(error);
     }
 }

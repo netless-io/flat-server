@@ -7,6 +7,7 @@ import { UserGoogleModel } from "./user/Google";
 import { UserPhoneModel } from "./user/Phone";
 import { RoomModel } from "./room/Room";
 import { RoomUserModel } from "./room/RoomUser";
+import { RoomUserSessionModel } from "./room/RoomUserSession";
 import { RoomPeriodicConfigModel } from "./room/RoomPeriodicConfig";
 import { RoomPeriodicModel } from "./room/RoomPeriodic";
 import { RoomPeriodicUserModel } from "./room/RoomPeriodicUser";
@@ -38,6 +39,7 @@ export type Model =
     | UserAgreementModel
     | RoomModel
     | RoomUserModel
+    | RoomUserSessionModel
     | RoomPeriodicConfigModel
     | RoomPeriodicModel
     | RoomPeriodicUserModel

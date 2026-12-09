@@ -13,6 +13,8 @@ import {
     getClassroomResourcePublicConfig,
 } from "../../../../classroomResource/Registry";
 import { ClassroomResources } from "../../../../constants/Config";
+import { buildAgoraReplay, ReplaySegmentError } from "../../../../classroomResource/AgoraReplay";
+import { getAgoraPlaybackDirectory } from "../../../../classroomResource/AgoraPlaybackSource";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -72,26 +74,36 @@ export class RecordInfo extends AbstractController<RequestType, ResponseType> {
         }
 
         const profile = getClassroomResourceProfile(roomInfo.classroom_resource_profile_key);
-        const roomRecordInfo = await RoomRecordDAO().find(
+        const allRoomRecordInfo = await RoomRecordDAO().find(
             [
                 "begin_time",
                 "end_time",
                 "agora_sid",
+                "recording_channel_name",
+                "recording_status",
+                "max_visible_slots",
                 "recording_storage_prefix",
+                "recording_storage_bucket",
                 "classroom_resource_profile_key",
             ],
-            { room_uuid: roomUUID },
+            { room_uuid: roomUUID, is_delete: false },
         );
-
-        // Agora media is indexed by room_records. OpenFlat RTC media is owned
-        // by Billing and merged into this whiteboard-context response, so it
-        // must not depend on a duplicate Flat recording lifecycle row.
-        if (profile.recordingProvider === "agora" && roomRecordInfo.length === 0) {
-            return {
-                status: Status.Failed,
-                code: ErrorCode.RecordNotFound,
-            };
-        }
+        const agoraReplay = buildAgoraReplay(roomUUID, allRoomRecordInfo, recording => {
+            const recordingProfile = getClassroomResourceProfile(
+                recording.classroom_resource_profile_key,
+            );
+            if (recordingProfile.recordingProvider !== "agora") {
+                return null;
+            }
+            return getAgoraPlaybackDirectory(
+                recordingProfile,
+                {
+                    bucket: recording.recording_storage_bucket,
+                    prefix: recording.recording_storage_prefix,
+                },
+                recording.recording_status === "legacy",
+            );
+        });
 
         const {
             title,
@@ -100,11 +112,6 @@ export class RecordInfo extends AbstractController<RequestType, ResponseType> {
             whiteboard_room_uuid: whiteboardRoomUUID,
             region,
         } = roomInfo;
-        const resourcesURLPrefix = `${profile.cloudRecording.prefix}/${profile.cloudRecording.folder}/${roomUUID.replace(
-            /-/g,
-            "",
-        )}`;
-
         return {
             status: Status.Success,
             data: {
@@ -119,22 +126,7 @@ export class RecordInfo extends AbstractController<RequestType, ResponseType> {
                 }),
                 rtmToken: await getRTMToken(userUUID, profile),
                 classroomResource: getClassroomResourcePublicConfig(profile.key),
-                recordInfo: roomRecordInfo.map(
-                    ({ begin_time, end_time, agora_sid, recording_storage_prefix }) => {
-                        const recordPrefix = recording_storage_prefix
-                            ? `${recording_storage_prefix}/${roomUUID.replace(/-/g, "")}`
-                            : resourcesURLPrefix;
-                        return {
-                            beginTime: begin_time.valueOf(),
-                            endTime: end_time.valueOf(),
-                            videoURL: agora_sid
-                                ? `${recordPrefix}/${agora_sid}_${roomUUID}.m3u8`
-                                : "",
-                            resourcesURLPrefix: recordPrefix,
-                            agoraSID: agora_sid,
-                        };
-                    },
-                ),
+                ...agoraReplay,
             },
         };
     }
@@ -164,14 +156,20 @@ interface ResponseType {
         rtmProvider: "agora";
         recordingProvider: "agora" | "openflat_rtc";
         agoraAppID: string;
+        rtcAppID: string;
+        rtmAppID: string;
         whiteboardAppID: string;
         whiteboardRegion: Region;
     };
+    recordingErrors: ReplaySegmentError[];
     recordInfo: Array<{
         beginTime: number;
         endTime: number;
         videoURL: string;
         resourcesURLPrefix: string;
         agoraSID: string;
+        recordingID: string;
+        recordingProvider: "agora";
+        maxVisibleSlots: number | null;
     }>;
 }

@@ -56,5 +56,5 @@ export const roomRouters: Readonly<Array<ControllerClass<any, any>>> = Object.fr
     RecordAgoraStopped,
     RecordInfo,
     SetGrade,
-    GetGrade
+    GetGrade,
 ]);

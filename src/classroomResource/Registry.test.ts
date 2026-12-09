@@ -1,9 +1,36 @@
 import test from "ava";
 import {
+    composeRTCOnlyAccountSlots,
     getClassroomResourcePublicConfig,
     getDefaultClassroomResourceProfile,
     validateClassroomResourceProfileIdentities,
 } from "./Registry";
+
+test("RTC-only profile composition preserves every non-RTC account revision", ava => {
+    const composed = composeRTCOnlyAccountSlots(
+        {
+            media: "agora-media@2",
+            recording: "agora-media@2",
+            messaging: "other-message@1",
+            whiteboard: "other-board@1",
+            storage: "rtc-recording-storage@2",
+        },
+        {
+            media: "openflat-media@1",
+            recording: "openflat-media@1",
+            messaging: "shared-message@1",
+            whiteboard: "shared-board@1",
+            storage: "ordinary-storage@1",
+        },
+    );
+    ava.deepEqual(composed, {
+        media: "agora-media@2",
+        recording: "agora-media@2",
+        messaging: "shared-message@1",
+        whiteboard: "shared-board@1",
+        storage: "rtc-recording-storage@2",
+    });
+});
 
 test("classroom resource discovery exposes explicit identity and media region", ava => {
     const profile = getDefaultClassroomResourceProfile();

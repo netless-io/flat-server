@@ -18,6 +18,7 @@ import { RoomPeriodicConfigModel } from "../../src/model/room/RoomPeriodicConfig
 import { RoomPeriodicUserModel } from "../../src/model/room/RoomPeriodicUser";
 import { RoomRecordModel } from "../../src/model/room/RoomRecord";
 import { RoomUserModel } from "../../src/model/room/RoomUser";
+import { RoomUserSessionModel } from "../../src/model/room/RoomUserSession";
 import { UserAgoraModel } from "../../src/model/user/Agora";
 import { UserAgreementModel } from "../../src/model/user/Agreement";
 import { UserAppleModel } from "../../src/model/user/Apple";
@@ -44,6 +45,7 @@ const entities = [
     UserAgreementModel,
     RoomModel,
     RoomUserModel,
+    RoomUserSessionModel,
     RoomPeriodicConfigModel,
     RoomPeriodicModel,
     RoomPeriodicUserModel,
@@ -100,10 +102,14 @@ const columnDefault = (value: unknown): string => {
 
 const createTable = (metadata: EntityMetadata): string => {
     const definitions = metadata.columns.map(column => {
-        const parts = [
-            `  \`${column.databaseName}\` ${columnType(column)}`,
-            column.isNullable ? "NULL" : "NOT NULL",
-        ];
+        const parts = [`  \`${column.databaseName}\` ${columnType(column)}`];
+        if (column.charset) {
+            parts.push(`CHARACTER SET ${column.charset}`);
+        }
+        if (column.collation) {
+            parts.push(`COLLATE ${column.collation}`);
+        }
+        parts.push(column.isNullable ? "NULL" : "NOT NULL");
         if (column.default !== undefined) {
             parts.push(`DEFAULT ${columnDefault(column.default)}`);
         }
@@ -168,6 +174,20 @@ const main = async (): Promise<void> => {
         "migration.sql",
     );
     const providerMigration = fs.readFileSync(providerMigrationPath, "utf8").trim();
+    const providerMigrationHardeningPath = path.join(
+        __dirname,
+        "2026-08-18_provider-migration-hardening",
+        "migration.sql",
+    );
+    const providerMigrationHardening = fs
+        .readFileSync(providerMigrationHardeningPath, "utf8")
+        .trim();
+    const rtcChannelContractPath = path.join(
+        __dirname,
+        "2026-08-18_rtc-channel-contract",
+        "migration.sql",
+    );
+    const rtcChannelContract = fs.readFileSync(rtcChannelContractPath, "utf8").trim();
 
     const sql = [
         "-- Generated from the current flat-server TypeORM entities.",
@@ -178,11 +198,12 @@ const main = async (): Promise<void> => {
         migrationState[0].trim(),
         outbox[0].trim(),
         providerMigration,
+        providerMigrationHardening,
+        rtcChannelContract,
         "SET FOREIGN_KEY_CHECKS = 1;",
-        "",
     ].join("\n\n");
 
-    process.stdout.write(sql);
+    process.stdout.write(`${sql}\n`);
 };
 
 void main();

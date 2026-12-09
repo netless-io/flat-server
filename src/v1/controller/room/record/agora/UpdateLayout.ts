@@ -1,7 +1,7 @@
 import { FastifySchema, Response, ResponseError } from "../../../../../types/Server";
 import { Status } from "../../../../../constants/Project";
 import { ErrorCode } from "../../../../../ErrorCode";
-import { RoomDAO, RoomRecordDAO } from "../../../../../dao";
+import { RoomDAO } from "../../../../../dao";
 import { roomIsRunning } from "../../utils/RoomStatus";
 import { agoraCloudRecordUpdateLayoutRequest } from "../../../../utils/request/agora/Agora";
 import {
@@ -12,7 +12,9 @@ import {
 import { getCloudRecordData } from "../../utils/Agora";
 import { AbstractController } from "../../../../../abstract/controller";
 import { Controller } from "../../../../../decorator/Controller";
+import { assertBillingInternalRequest } from "../../../../../classroomResource/BillingInternalRequest";
 import { getClassroomResourceProfile } from "../../../../../classroomResource/Registry";
+import { isRecordingProvider } from "../../../../../classroomResource/RecordingProvider";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -30,7 +32,7 @@ export class RecordAgoraUpdateLayout extends AbstractController<RequestType, Res
                 },
                 agoraParams: {
                     type: "object",
-                    required: ["resourceid", "mode", "sid"],
+                    required: ["resourceid", "mode"],
                     properties: {
                         resourceid: {
                             type: "string",
@@ -53,13 +55,17 @@ export class RecordAgoraUpdateLayout extends AbstractController<RequestType, Res
     };
 
     public async execute(): Promise<Response<ResponseType>> {
+        assertBillingInternalRequest(this.req);
         const { roomUUID, agoraParams, agoraData } = this.body;
         const userUUID = this.userUUID;
 
-        const roomInfo = await RoomDAO().findOne(["room_status"], {
-            room_uuid: roomUUID,
-            owner_uuid: userUUID,
-        });
+        const roomInfo = await RoomDAO().findOne(
+            ["room_status", "classroom_resource_profile_key"],
+            {
+                room_uuid: roomUUID,
+                owner_uuid: userUUID,
+            },
+        );
 
         if (roomInfo === undefined) {
             return {
@@ -75,19 +81,22 @@ export class RecordAgoraUpdateLayout extends AbstractController<RequestType, Res
             };
         }
 
-        const record = await RoomRecordDAO().findOne(
-            ["classroom_resource_profile_key", "agora_resource_id", "agora_sid"],
-            { room_uuid: roomUUID, agora_sid: agoraParams.sid },
-        );
-        if (!record || (record.agora_resource_id && record.agora_resource_id !== agoraParams.resourceid)) {
+        const profile = getClassroomResourceProfile(roomInfo.classroom_resource_profile_key);
+        if (!isRecordingProvider(profile, "agora")) {
             return { status: Status.Failed, code: ErrorCode.RecordNotFound };
         }
-        const profile = getClassroomResourceProfile(record.classroom_resource_profile_key);
+
         const { uid, cname } = await getCloudRecordData(roomUUID, false, profile);
+        const clientRequest = agoraData.clientRequest
+            ? {
+                  ...agoraData.clientRequest,
+                  layoutConfig: agoraData.clientRequest.layoutConfig?.slice(0, 12),
+              }
+            : undefined;
 
         const agoraResponse = await agoraCloudRecordUpdateLayoutRequest(
-            { ...agoraParams, resourceid: record.agora_resource_id || agoraParams.resourceid, sid: record.agora_sid },
-            { uid, cname, clientRequest: agoraData.clientRequest },
+            agoraParams,
+            { uid, cname, clientRequest },
             profile,
         );
 

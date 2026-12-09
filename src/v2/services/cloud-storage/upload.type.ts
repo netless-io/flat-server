@@ -10,6 +10,7 @@ export interface CloudStorageUploadStartConfig {
 export interface CloudStorageUploadStartReturn {
     fileUUID: string;
     ossDomain: string;
+    ossAccessKeyID: string;
     ossFilePath: string;
     policy: string;
     signature: string;
@@ -33,6 +34,7 @@ export interface GetFileInfoByRedisReturn {
     fileSize: number;
     targetDirectoryPath: string;
     fileResourceType: FileResourceType;
+    quotaBytes?: number;
 }
 
 export interface TempPhotoUploadStartConfig {
@@ -43,6 +45,7 @@ export interface TempPhotoUploadStartConfig {
 export interface TempPhotoUploadStartReturn {
     fileUUID: string;
     ossDomain: string;
+    ossAccessKeyID: string;
     ossFilePath: string;
     policy: string;
     signature: string;

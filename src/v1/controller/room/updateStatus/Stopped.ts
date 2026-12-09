@@ -52,7 +52,14 @@ export class UpdateStatusStopped extends AbstractController<RequestType, Respons
         const userUUID = this.userUUID;
 
         const roomInfo = await RoomDAO().findOne(
-            ["room_status", "owner_uuid", "periodic_uuid", "whiteboard_room_uuid", "region", "classroom_resource_profile_key"],
+            [
+                "room_status",
+                "owner_uuid",
+                "periodic_uuid",
+                "whiteboard_room_uuid",
+                "region",
+                "classroom_resource_profile_key",
+            ],
             {
                 room_uuid: roomUUID,
                 owner_uuid: userUUID,
@@ -73,38 +80,52 @@ export class UpdateStatusStopped extends AbstractController<RequestType, Respons
             };
         }
 
-        const recordParams = await RedisService.get(RedisKey.record(roomUUID));
-        if (recordParams) {
-            const profile = getClassroomResourceProfile(roomInfo.classroom_resource_profile_key);
-            const agoraParams = JSON.parse(recordParams) as {
-                resourceid: string;
-                sid: string;
-                mode: "individual" | "mix" | "web";
-            };
-            const { serverResponse } = await agoraCloudRecordQueryRequest(agoraParams, profile).catch(
-                () => ({ serverResponse: { status: 5 } }),
-            );
+        const profile = getClassroomResourceProfile(roomInfo.classroom_resource_profile_key);
+        if (profile.recordingProvider === "agora") {
+            const recordParams = await RedisService.get(RedisKey.record(roomUUID));
+            if (recordParams) {
+                const agoraParams = JSON.parse(recordParams) as {
+                    resourceid: string;
+                    sid: string;
+                    mode: "individual" | "mix" | "web";
+                };
+                const { serverResponse } = await agoraCloudRecordQueryRequest(
+                    agoraParams,
+                    profile,
+                ).catch(error => {
+                    this.logger.warn(
+                        "Agora recording query failed while ending room",
+                        parseError(error),
+                    );
+                    return { serverResponse: { status: 5 as const } };
+                });
 
-            const isRecording = 1 <= serverResponse.status && serverResponse.status <= 5;
-            if (isRecording) {
-                const { uid, cname } = await getCloudRecordData(roomUUID, false, profile);
-                await agoraCloudRecordStoppedRequest(agoraParams, {
-                    uid,
-                    cname,
-                    clientRequest: {},
-                }, profile).catch(() => null);
+                const isRecording = 1 <= serverResponse.status && serverResponse.status <= 5;
+                if (isRecording) {
+                    const { uid, cname } = await getCloudRecordData(roomUUID, false, profile);
+                    await agoraCloudRecordStoppedRequest(
+                        agoraParams,
+                        { uid, cname, clientRequest: {} },
+                        profile,
+                    ).catch(error => {
+                        this.logger.warn(
+                            "Agora recording stop failed while ending room",
+                            parseError(error),
+                        );
+                        return null;
+                    });
 
-                await RoomRecordDAO().update(
-                    {
-                        end_time: new Date(),
-                        recording_status: "stopped",
-                    },
-                    {
-                        room_uuid: roomUUID,
-                    },
-                    ["created_at", "DESC"],
-                    1,
-                );
+                    await RoomRecordDAO().update(
+                        {
+                            end_time: new Date(),
+                        },
+                        {
+                            room_uuid: roomUUID,
+                        },
+                        ["created_at", "DESC"],
+                        1,
+                    );
+                }
             }
         }
 

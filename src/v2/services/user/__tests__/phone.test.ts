@@ -14,6 +14,8 @@ import { initializeDataSource } from "../../../__tests__/helpers/db/test-hooks";
 import { randomPhoneNumber } from "../../../__tests__/helpers/db/user-phone";
 import { ids } from "../../../__tests__/helpers/fastify/ids";
 import { UserPhoneService } from "../phone";
+import { ossClient } from "../../../../v1/controller/cloudStorage/alibabaCloud/Utils";
+import sinon from "sinon";
 
 const namespace = "v2.services.user.phone";
 initializeDataSource(test, namespace);
@@ -80,8 +82,10 @@ test(`${namespace} - user phone already registered`, async ava => {
     await releaseRunner();
 });
 
-test(`${namespace} - user phone register success`, async ava => {
+test.serial(`${namespace} - user phone register success`, async ava => {
     const { t, releaseRunner } = await useTransaction();
+    const copy = sinon.stub(ossClient, "copy").resolves({} as any);
+    ava.teardown(() => copy.restore());
 
     const phoneNumber = randomPhoneNumber();
     RedisService.set(RedisKey.phoneRegisterOrReset(phoneNumber), "666666", MessageExpirationSecond);

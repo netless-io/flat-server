@@ -22,7 +22,7 @@ const wrapWhiteboardRequest = function <R>(
             return await execute(...args);
         } catch (error) {
             runTimeLogger.error(`request whiteboard ${methodDescription} failed, error: ${error}`);
-            if (error.isAxiosError) {
+            if (error.isAxiosError && error.response) {
                 runTimeLogger.error(
                     `get netless error, status: ${error.response.status}, response: ${JSON.stringify(error.response.data)}`,
                 );
@@ -55,7 +55,7 @@ export const whiteboardCreateRoom = wrapWhiteboardRequest(
             return uuid;
         } catch (error) {
             runTimeLogger.error(`request whiteboard create room failed, error: ${error}`);
-            if (error.isAxiosError) {
+            if (error.isAxiosError && error.response) {
                 runTimeLogger.error(
                     `get netless error, status: ${error.response.status}, response: ${JSON.stringify(error.response.data)}`,
                 );

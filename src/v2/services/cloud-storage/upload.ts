@@ -15,7 +15,7 @@ import { ErrorCode } from "../../../ErrorCode";
 import { useOnceService } from "../../service-locator";
 import RedisService from "../../../thirdPartyService/RedisService";
 import { RedisKey } from "../../../utils/Redis";
-import { CloudStorage, Whiteboard } from "../../../constants/Config";
+import { CloudStorage, StorageService, Whiteboard } from "../../../constants/Config";
 import { cloudStorageConfigsDAO, cloudStorageFilesDAO, cloudStorageUserFilesDAO } from "../../dao";
 import { v4 } from "uuid";
 import { format } from "date-fns/fp";
@@ -28,6 +28,12 @@ import {
 import { FilePayload } from "../../../model/cloudStorage/Types";
 import { CloudStorageDirectoryService } from "./directory";
 import { CloudStorageFileService } from "./file";
+import { getUserEntitlements } from "../../../classroomResource/BillingEntitlementClient";
+import { CloudStorageInfoService } from "./info";
+import {
+    releaseCloudStorageUpload,
+    reserveCloudStorageUpload,
+} from "../../../classroomResource/CloudStorageQuotaReservation";
 
 export class CloudStorageUploadService {
     private readonly logger = createLoggerService<"CloudStorageUpload">({
@@ -41,6 +47,17 @@ export class CloudStorageUploadService {
         private readonly ids: IDS,
         private readonly DBTransaction: EntityManager,
         private readonly userUUID: string,
+        private readonly loadEntitlements: typeof getUserEntitlements = String(
+            process.env.NODE_ENV,
+        ) === "test" || process.env.IS_TEST === "yes"
+            ? async userUUID => ({
+                  userUUID,
+                  cloudStorageQuotaBytes: CloudStorage.totalSize,
+                  allowRecording: true,
+                  allowScreenShare: true,
+                  maxOnStageUsers: 12,
+              })
+            : getUserEntitlements,
     ) {}
 
     public async start(
@@ -48,7 +65,7 @@ export class CloudStorageUploadService {
     ): Promise<CloudStorageUploadStartReturn> {
         const { fileName, fileSize, targetDirectoryPath, convertType } = config;
         await this.assertConcurrentLimit();
-        await this.assertConcurrentFileSize(await this.getTotalUsageByUpdated(fileSize));
+        const entitlement = await this.loadEntitlements(this.userUUID);
         await new CloudStorageDirectoryService(
             this.ids,
             this.DBTransaction,
@@ -66,33 +83,47 @@ export class CloudStorageUploadService {
                 : fileService.getFileResourceTypeByFileName(fileName);
 
         const fileUUID = v4();
-        await RedisService.hmset(
-            RedisKey.cloudStorageFileInfo(this.userUUID, fileUUID),
-            {
-                fileName,
-                fileSize: String(fileSize),
-                targetDirectoryPath,
-                fileResourceType,
-            },
-            60 * 20,
-        );
-
-        const ossFilePath = CloudStorageUploadService.generateOSSFilePath(fileName, fileUUID);
-        const { policy, signature } = this.oss.policyTemplate(fileName, ossFilePath, fileSize);
-
-        return {
+        const currentUsage = await this.getCurrentTotalUsage();
+        await this.reserveUpload(
             fileUUID,
-            ossFilePath,
-            ossDomain: this.oss.domain,
-            policy,
-            signature,
-        };
+            currentUsage,
+            fileSize,
+            entitlement.cloudStorageQuotaBytes,
+        );
+        try {
+            await RedisService.hmset(
+                RedisKey.cloudStorageFileInfo(this.userUUID, fileUUID),
+                {
+                    fileName,
+                    fileSize: String(fileSize),
+                    targetDirectoryPath,
+                    fileResourceType,
+                    quotaBytes: String(entitlement.cloudStorageQuotaBytes),
+                },
+                60 * 20,
+            );
+
+            const ossFilePath = CloudStorageUploadService.generateOSSFilePath(fileName, fileUUID);
+            const { policy, signature } = this.oss.policyTemplate(fileName, ossFilePath, fileSize);
+
+            return {
+                fileUUID,
+                ossFilePath,
+                ossDomain: this.oss.domain,
+                ossAccessKeyID: StorageService.oss.accessKey,
+                policy,
+                signature,
+            };
+        } catch (error) {
+            await this.releaseUploadReservation(fileUUID);
+            throw error;
+        }
     }
 
     public async finish(config: CloudStorageUploadFinishConfig): Promise<void> {
         const { fileUUID } = config;
 
-        const { fileName, fileSize, targetDirectoryPath, fileResourceType } =
+        const { fileName, fileSize, targetDirectoryPath, fileResourceType, quotaBytes } =
             await this.getFileInfoByRedis(fileUUID);
 
         await new CloudStorageDirectoryService(
@@ -104,21 +135,24 @@ export class CloudStorageUploadService {
         const ossFilePath = CloudStorageUploadService.generateOSSFilePath(fileName, fileUUID);
         await this.oss.assertExists(ossFilePath);
 
-        const totalUsage = await this.getTotalUsageByUpdated(fileSize);
+        const effectiveQuotaBytes =
+            quotaBytes ?? (await this.loadEntitlements(this.userUUID)).cloudStorageQuotaBytes;
+        await this.getTotalUsageByUpdated(fileSize, effectiveQuotaBytes);
 
-        await Promise.all([
-            this.insertFile({
-                fileName,
-                fileSize,
-                fileURL: `${this.oss.domain}/${ossFilePath}`,
-                fileUUID,
-                directoryPath: targetDirectoryPath,
-                fileResourceType,
-            }),
-            this.updateTotalUsage(totalUsage),
-        ]);
+        await this.insertFile({
+            fileName,
+            fileSize,
+            fileURL: `${this.oss.domain}/${ossFilePath}`,
+            fileUUID,
+            directoryPath: targetDirectoryPath,
+            fileResourceType,
+        });
+        // The files table is authoritative. The config row remains a compatibility
+        // mirror only, so concurrent finishes cannot permanently under-count usage.
+        await this.updateTotalUsage(await this.getCurrentTotalUsage());
 
         await RedisService.del(RedisKey.cloudStorageFileInfo(this.userUUID, fileUUID));
+        await this.releaseUploadReservation(fileUUID);
     }
 
     public async insertFile(fileInfo: InsertFileInfo): Promise<[void, void]> {
@@ -163,21 +197,25 @@ export class CloudStorageUploadService {
         }
     }
 
-    public async getTotalUsageByUpdated(currentFileSize: number): Promise<number> {
-        const { total_usage } = await cloudStorageConfigsDAO.findOne(
+    public async getCurrentTotalUsage(): Promise<number> {
+        return await new CloudStorageInfoService(
+            this.ids,
             this.DBTransaction,
-            "total_usage",
-            {
-                user_uuid: this.userUUID,
-            },
-        );
-        const totalUsage = (Number(total_usage) || 0) + currentFileSize;
+            this.userUUID,
+        ).totalUsage();
+    }
 
-        if (totalUsage > CloudStorage.totalSize) {
-            this.logger.info("totalUsage > CloudStorage.totalSize", {
+    public async getTotalUsageByUpdated(
+        currentFileSize: number,
+        quotaBytes: number,
+    ): Promise<number> {
+        const totalUsage = (await this.getCurrentTotalUsage()) + currentFileSize;
+
+        if (totalUsage > quotaBytes) {
+            this.logger.info("totalUsage > subscription cloud quota", {
                 CloudStorageUpload: {
                     totalUsage,
-                    presetTotalSize: CloudStorage.totalSize,
+                    quotaBytes,
                 },
             });
             throw new FError(ErrorCode.NotEnoughTotalUsage);
@@ -186,29 +224,43 @@ export class CloudStorageUploadService {
         return totalUsage;
     }
 
-    public async assertConcurrentFileSize(totalUsage: number): Promise<void> {
+    private async reserveUpload(
+        fileUUID: string,
+        usedBytes: number,
+        fileSize: number,
+        quotaBytes: number,
+    ): Promise<void> {
+        const accepted = await reserveCloudStorageUpload(
+            this.userUUID,
+            fileUUID,
+            usedBytes,
+            fileSize,
+            quotaBytes,
+        );
+        if (!accepted) {
+            throw new FError(ErrorCode.NotEnoughTotalUsage);
+        }
+    }
+
+    public async assertConcurrentFileSize(
+        totalUsage: number,
+        quotaBytes = CloudStorage.totalSize,
+    ): Promise<void> {
         const uploadingFiles = await RedisService.scan(
             RedisKey.cloudStorageFileInfo(this.userUUID, "*"),
             CloudStorage.concurrent + 1,
         );
-
-        const uploadingFileTotalSize = await uploadingFiles.reduce(async (accP, current) => {
-            const accFileSize = await accP;
-
-            const currentFileSize = await RedisService.hmget(current, "fileSize");
-
-            return accFileSize + (Number(currentFileSize) || 0);
-        }, Promise.resolve(totalUsage));
-
-        if (uploadingFileTotalSize > CloudStorage.totalSize) {
-            this.logger.info("uploadingFileTotalSize > CloudStorage.totalSize", {
-                CloudStorageUpload: {
-                    uploadingFileTotalSize,
-                    presetTotalSize: CloudStorage.totalSize,
-                },
-            });
+        let aggregate = totalUsage;
+        for (const key of uploadingFiles) {
+            aggregate += Number(await RedisService.hmget(key, "fileSize")) || 0;
+        }
+        if (aggregate > quotaBytes) {
             throw new FError(ErrorCode.NotEnoughTotalUsage);
         }
+    }
+
+    private async releaseUploadReservation(fileUUID: string): Promise<void> {
+        await releaseCloudStorageUpload(this.userUUID, fileUUID);
     }
 
     public static generateOSSFilePath = (fileName: string, fileUUID: string): string => {
@@ -222,13 +274,14 @@ export class CloudStorageUploadService {
     public async getFileInfoByRedis(fileUUID: string): Promise<GetFileInfoByRedisReturn> {
         const fileInfo = await RedisService.hmget(
             RedisKey.cloudStorageFileInfo(this.userUUID, fileUUID),
-            ["fileName", "fileSize", "targetDirectoryPath", "fileResourceType"],
+            ["fileName", "fileSize", "targetDirectoryPath", "fileResourceType", "quotaBytes"],
         );
 
         const fileName = fileInfo[0];
         const fileSize = Number(fileInfo[1] || undefined);
         const targetDirectoryPath = fileInfo[2];
         const fileResourceType = fileInfo[3] as FileResourceType | null;
+        const quotaBytes = fileInfo[4] == null ? undefined : Number(fileInfo[4]);
 
         if (!fileName || Number.isNaN(fileSize) || !targetDirectoryPath || !fileResourceType) {
             this.logger.info("not found file in redis", {
@@ -247,6 +300,7 @@ export class CloudStorageUploadService {
             fileSize,
             targetDirectoryPath,
             fileResourceType,
+            ...(Number.isSafeInteger(quotaBytes) && quotaBytes! >= 0 ? { quotaBytes } : {}),
         };
     }
 
@@ -332,6 +386,7 @@ export class CloudStorageUploadService {
             fileUUID,
             ossFilePath,
             ossDomain: this.oss.domain,
+            ossAccessKeyID: StorageService.oss.accessKey,
             policy,
             signature,
         };

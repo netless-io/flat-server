@@ -1,6 +1,10 @@
 import { FastifySchema, Response, ResponseError } from "../../../../types/Server";
 import { In, SelectQueryBuilder } from "typeorm";
 import { RoomUserModel } from "../../../../model/room/RoomUser";
+import {
+    RoomUserSessionModel,
+    RoomUserSessionStatus,
+} from "../../../../model/room/RoomUserSession";
 import { RoomModel } from "../../../../model/room/Room";
 import { UserModel } from "../../../../model/user/User";
 import { ListType, RoomStatus, RoomType } from "../../../../model/room/Constants";
@@ -10,6 +14,7 @@ import { AbstractController } from "../../../../abstract/controller";
 import { Controller } from "../../../../decorator/Controller";
 import RedisService from "../../../../thirdPartyService/RedisService";
 import { RedisKey } from "../../../../utils/Redis";
+import { generateAvatar } from "../../../../utils/Avatar";
 import { dataSource } from "../../../../thirdPartyService/TypeORMService";
 import { UserPmiDAO } from "../../../../dao";
 
@@ -57,7 +62,7 @@ export class List extends AbstractController<RequestType, ResponseType> {
                 roomUUID: room.roomUUID,
                 periodicUUID: room.periodicUUID || null,
                 ownerUUID: room.ownerUUID,
-                ownerAvatarURL: room.ownerAvatarURL,
+                ownerAvatarURL: this.resolveOwnerAvatarURL(room.ownerUUID, room.ownerAvatarURL),
                 roomType: room.roomType,
                 title: room.title,
                 beginTime: room.beginTime.valueOf(),
@@ -65,7 +70,6 @@ export class List extends AbstractController<RequestType, ResponseType> {
                 roomStatus: room.roomStatus,
                 ownerName: room.ownerName,
                 region: room.region,
-                hasRecord: !!room.hasRecord,
                 inviteCode: inviteCodes[index] || room.periodicUUID || room.roomUUID,
                 isPmi: false,
             };
@@ -86,6 +90,21 @@ export class List extends AbstractController<RequestType, ResponseType> {
 
     public errorHandler(error: Error): ResponseError {
         return this.autoHandlerError(error);
+    }
+
+    private resolveOwnerAvatarURL(userUUID: string, avatarURL: string | null): string {
+        if (avatarURL) {
+            try {
+                const url = new URL(avatarURL);
+                if (url.protocol === "http:" || url.protocol === "https:") {
+                    return avatarURL;
+                }
+            } catch {
+                // Legacy rows may contain an object ID rather than a displayable URL.
+            }
+        }
+
+        return generateAvatar(userUUID);
     }
 
     private basisQuery(): SelectQueryBuilder<RoomUserModel> {
@@ -117,7 +136,52 @@ export class List extends AbstractController<RequestType, ResponseType> {
             .limit(50);
     }
 
+    private historyQuery(): SelectQueryBuilder<RoomModel> {
+        const admittedStatuses = [RoomUserSessionStatus.Admitted, RoomUserSessionStatus.Left];
+
+        return dataSource
+            .createQueryBuilder(RoomModel, "r")
+            .innerJoin(UserModel, "u", "u.user_uuid = r.owner_uuid")
+            .addSelect("r.title", "title")
+            .addSelect("r.room_uuid", "roomUUID")
+            .addSelect("r.periodic_uuid", "periodicUUID")
+            .addSelect("r.room_type", "roomType")
+            .addSelect("r.begin_time", "beginTime")
+            .addSelect("r.end_time", "endTime")
+            .addSelect("r.owner_uuid", "ownerUUID")
+            .addSelect("r.room_status", "roomStatus")
+            .addSelect("r.region", "region")
+            .addSelect("u.user_name", "ownerName")
+            .addSelect("u.avatar_url", "ownerAvatarURL")
+            .andWhere("r.room_status = :roomStatus", {
+                roomStatus: RoomStatus.Stopped,
+            })
+            .andWhere(
+                `(r.owner_uuid = :userUUID OR EXISTS (${dataSource
+                    .createQueryBuilder(RoomUserSessionModel, "rus")
+                    .select("1")
+                    .where("rus.room_uuid = r.room_uuid")
+                    .andWhere("rus.user_uuid = :userUUID")
+                    .andWhere("rus.status IN (:...admittedStatuses)")
+                    .andWhere("rus.is_delete = false")
+                    .getQuery()}))`,
+                {
+                    userUUID: this.userUUID,
+                    admittedStatuses,
+                },
+            )
+            .andWhere("r.is_delete = false")
+            .andWhere("u.is_delete = false")
+            .orderBy("r.begin_time", "DESC")
+            .offset((this.querystring.page - 1) * 50)
+            .limit(50);
+    }
+
     private async queryRoomsByType(): Promise<ResponseType> {
+        if (this.params.type === ListType.History) {
+            return (await this.historyQuery().getRawMany()) as ResponseType;
+        }
+
         let queryBuilder = this.basisQuery();
 
         switch (this.params.type) {
@@ -141,15 +205,6 @@ export class List extends AbstractController<RequestType, ResponseType> {
                         notRoomStatus: RoomStatus.Stopped,
                     })
                     .andWhere("length(r.periodic_uuid) <> 0");
-                break;
-            }
-            case ListType.History: {
-                queryBuilder = queryBuilder
-                    .addSelect("r.has_record", "hasRecord")
-                    .andWhere("r.room_status = :roomStatus", {
-                        roomStatus: RoomStatus.Stopped,
-                    });
-
                 break;
             }
         }
@@ -178,7 +233,6 @@ export type ResponseType = Array<{
     endTime: number;
     roomStatus: RoomStatus;
     ownerName: string;
-    hasRecord?: boolean;
     region: Region;
     inviteCode: string;
     isPmi: boolean;

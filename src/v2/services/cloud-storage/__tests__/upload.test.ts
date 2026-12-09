@@ -230,7 +230,11 @@ test.serial(`${namespace} - getTotalUsageByUpdated - NotEnoughTotalUsage`, async
 
     const cloudStorageUploadSVC = new CloudStorageUploadService(ids(), t, userUUID);
     await ava.throwsAsync(
-        () => cloudStorageUploadSVC.getTotalUsageByUpdated(CloudStorage.totalSize + 20),
+        () =>
+            cloudStorageUploadSVC.getTotalUsageByUpdated(
+                CloudStorage.totalSize + 20,
+                CloudStorage.totalSize,
+            ),
         {
             instanceOf: FError,
             message: `${Status.Failed}: ${ErrorCode.NotEnoughTotalUsage}`,
@@ -252,7 +256,7 @@ test.serial(`${namespace} - getTotalUsageByUpdated - success`, async ava => {
     await startTransaction();
 
     const cloudStorageUploadSVC = new CloudStorageUploadService(ids(), t, userUUID);
-    await cloudStorageUploadSVC.getTotalUsageByUpdated(20);
+    await cloudStorageUploadSVC.getTotalUsageByUpdated(20, CloudStorage.totalSize);
     ava.pass();
 
     await releaseRunner();
@@ -420,7 +424,7 @@ test.serial(`${namespace} - start use projector`, async ava => {
         RedisKey.cloudStorageFileInfo(userUUID, result.fileUUID),
         "fileResourceType",
     );
-    ava.is(resourceType, FileResourceType.WhiteboardConvert);
+    ava.is(resourceType, FileResourceType.WhiteboardProjector);
 
     await releaseRunner();
 });
@@ -449,7 +453,7 @@ test.serial(`${namespace} - start allowWhiteboardConvert`, async ava => {
         RedisKey.cloudStorageFileInfo(userUUID, result.fileUUID),
         "fileResourceType",
     );
-    ava.is(resourceType, FileResourceType.WhiteboardProjector);
+    ava.is(resourceType, FileResourceType.WhiteboardConvert);
 
     await releaseRunner();
 });

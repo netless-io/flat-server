@@ -17,6 +17,8 @@ export async function assertClassroomResourceBindingIntegrity(
           FROM rooms
          WHERE TRIM(classroom_resource_profile_key) = ''
             OR TRIM(resource_binding_source) = ''
+            OR rtc_channel_name IS NULL
+            OR TRIM(rtc_channel_name) = ''
             OR resource_bound_at IS NULL
         UNION ALL
         SELECT 'periodic.unbound', COUNT(*)
@@ -36,15 +38,13 @@ export async function assertClassroomResourceBindingIntegrity(
         UNION ALL
         SELECT 'periodic.room_binding_mismatch', COUNT(*)
           FROM rooms room
-          LEFT JOIN room_periodic_configs periodic
+		  JOIN room_periodic_configs periodic
             ON periodic.periodic_uuid = room.periodic_uuid
+		   AND periodic.is_delete = 0
          WHERE TRIM(room.periodic_uuid) <> ''
            AND room.resource_binding_source <> 'provider_migration'
-           AND (
-                periodic.id IS NULL
-                OR BINARY room.classroom_resource_profile_key <>
-                   BINARY periodic.classroom_resource_profile_key
-           )
+		   AND BINARY room.classroom_resource_profile_key <>
+			   BINARY periodic.classroom_resource_profile_key
     `)) as CountRow[];
     const violations = counts.filter(row => Number(row.violationCount) > 0);
     if (violations.length > 0) {

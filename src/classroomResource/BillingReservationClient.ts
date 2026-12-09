@@ -30,6 +30,10 @@ export async function reserveClassroomResource(
         {
             headers: { "X-Internal-Token": ClassroomResources.billing_internal_token },
             timeout: 3000,
+            // This is an authenticated service-to-service call. Never route it
+            // through the host's outbound HTTP(S) proxy, especially when the
+            // configured Billing origin is localhost or an internal DNS name.
+            proxy: false,
         },
     );
     const reservation = response.data.data as ClassroomResourceReservation;
@@ -49,6 +53,7 @@ export async function confirmClassroomResourceReservation(
         {
             headers: { "X-Internal-Token": ClassroomResources.billing_internal_token },
             timeout: 3000,
+            proxy: false,
         },
     );
 }
@@ -60,6 +65,7 @@ export async function cancelClassroomResourceReservation(operationID: string): P
         {
             headers: { "X-Internal-Token": ClassroomResources.billing_internal_token },
             timeout: 3000,
+            proxy: false,
         },
     );
 }

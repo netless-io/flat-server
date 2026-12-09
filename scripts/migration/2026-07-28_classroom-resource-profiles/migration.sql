@@ -71,6 +71,19 @@ DEALLOCATE PREPARE migration_stmt;
 SET @ddl = IF(
   EXISTS(
     SELECT 1 FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'room_records'
+      AND column_name = 'max_visible_slots'
+  ),
+  'DO 0',
+  'ALTER TABLE `room_records` ADD COLUMN `max_visible_slots` SMALLINT NULL'
+);
+PREPARE migration_stmt FROM @ddl;
+EXECUTE migration_stmt;
+DEALLOCATE PREPARE migration_stmt;
+
+SET @ddl = IF(
+  EXISTS(
+    SELECT 1 FROM information_schema.columns
     WHERE table_schema = DATABASE() AND table_name = 'rooms'
       AND column_name = 'resource_binding_source'
   ),
@@ -179,7 +192,7 @@ SET @ddl = IF(
       AND column_name = 'agora_resource_id'
   ),
   'DO 0',
-  'ALTER TABLE `room_records` ADD COLUMN `agora_resource_id` VARCHAR(128) NOT NULL DEFAULT '''''
+  'ALTER TABLE `room_records` ADD COLUMN `agora_resource_id` VARCHAR(512) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '''''
 );
 PREPARE migration_stmt FROM @ddl;
 EXECUTE migration_stmt;

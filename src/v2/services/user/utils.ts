@@ -18,9 +18,18 @@ export async function setGuidePPTX(t: EntityManager, userUUID: string): Promise<
     const pptxPath = getFilePath(name, fileUUID);
     const fileSize = CN ? 5027927 : 5141265;
 
-    await ossClient.copy(pptxPath, AbstractLogin.guidePPTX, {
-        headers: { "Content-Disposition": getDisposition(name) },
-    });
+    try {
+        await ossClient.copy(pptxPath, AbstractLogin.guidePPTX, {
+            headers: { "Content-Disposition": getDisposition(name) },
+        });
+    } catch (error) {
+        // The guide is optional onboarding content. A deployment that does not
+        // ship this object must still be able to create a user account.
+        if (isMissingGuidePPTX(error)) {
+            return;
+        }
+        throw error;
+    }
 
     await Promise.all([
         cloudStorageConfigsDAO.insert(
@@ -50,4 +59,12 @@ export async function setGuidePPTX(t: EntityManager, userUUID: string): Promise<
             file_uuid: fileUUID,
         }),
     ]);
+}
+
+export function isMissingGuidePPTX(error: unknown): boolean {
+    if (!error || typeof error !== "object") {
+        return false;
+    }
+    const candidate = error as { code?: unknown; name?: unknown };
+    return candidate.code === "NoSuchKey" || candidate.name === "NoSuchKeyError";
 }

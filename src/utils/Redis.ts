@@ -12,6 +12,8 @@ export const RedisKey = {
 
     cloudStorageFileInfo: (userUUID: string, fileUUID: string): string =>
         `cloudStorage:${userUUID}:${fileUUID}`,
+    cloudStorageUploadReservations: (userUUID: string): string =>
+        `cloudStorage:reservations:${userUUID}`,
     cloudStorageTempPhotoInfo: (userUUID: string, fileUUID: string): string =>
         `cloudStorage:tempPhoto:${userUUID}:${fileUUID}`,
 

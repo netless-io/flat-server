@@ -5,6 +5,7 @@ export const uploadStartReturnSchema = Type.Object(
     {
         fileUUID: Type.String(),
         ossDomain: Type.String(),
+        ossAccessKeyID: Type.String({ minLength: 1 }),
         ossFilePath: Type.String(),
         policy: Type.String(),
         signature: Type.String(),

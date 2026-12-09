@@ -51,7 +51,6 @@ export class OrdinaryInfo extends AbstractController<RequestType, ResponseType> 
                 "owner_uuid",
                 "region",
                 "periodic_uuid",
-                "has_record",
             ],
             {
                 room_uuid: roomUUID,
@@ -74,7 +73,6 @@ export class OrdinaryInfo extends AbstractController<RequestType, ResponseType> 
             owner_uuid,
             region,
             periodic_uuid: periodicUUID,
-            has_record,
         } = roomInfo;
 
         const userInfo = await UserDAO().findOne(["user_name"], {
@@ -106,7 +104,6 @@ export class OrdinaryInfo extends AbstractController<RequestType, ResponseType> 
                     ownerUUID: owner_uuid,
                     ownerUserName: userInfo.user_name,
                     ownerName: userInfo.user_name,
-                    hasRecord: has_record,
                     region,
                     inviteCode,
                     isPmi,
@@ -136,7 +133,6 @@ interface ResponseType {
         ownerUUID: string;
         ownerUserName: string;
         ownerName: string;
-        hasRecord: boolean;
         region: Region;
         inviteCode: string;
         isPmi: boolean;

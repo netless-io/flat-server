@@ -14,6 +14,7 @@ import { getDefaultClassroomResourceProfile } from "../../../../classroomResourc
 const namespace = "[service][service-room]";
 const testResourceBinding = () => ({
     classroom_resource_profile_key: getDefaultClassroomResourceProfile().key,
+    rtc_channel_name: v4(),
     resource_binding_source: "test",
     resource_bound_at: new Date(),
 });

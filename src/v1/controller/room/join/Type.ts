@@ -2,8 +2,10 @@ import { RoomType } from "../../../../model/room/Constants";
 import { Region } from "../../../../constants/Project";
 
 export type ResponseType = {
+    roomSessionUUID: string;
     roomType: RoomType;
     roomUUID: string;
+    rtcChannelName: string;
     ownerUUID: string;
     whiteboardRoomToken: string;
     whiteboardRoomUUID: string;
@@ -27,6 +29,8 @@ export type ResponseType = {
         rtmProvider: "agora";
         recordingProvider: "agora" | "openflat_rtc";
         agoraAppID: string;
+        rtcAppID: string;
+        rtmAppID: string;
         whiteboardAppID: string;
         whiteboardRegion: Region;
     };

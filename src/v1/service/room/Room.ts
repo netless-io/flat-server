@@ -10,6 +10,7 @@ import { whiteboardCreateRoom } from "../../utils/request/whiteboard/WhiteboardR
 import { addHours, toDate } from "date-fns/fp";
 import { InsertResult } from "typeorm/query-builder/result/InsertResult";
 import { ClassroomResourceProfile } from "../../../classroomResource/Registry";
+import { initialRTCChannelName } from "../../../classroomResource/RTCChannel";
 
 export class ServiceRoom {
     constructor(
@@ -83,6 +84,7 @@ export class ServiceRoom {
             room_status: RoomStatus.Idle,
             room_uuid: this.roomUUID,
             whiteboard_room_uuid: await whiteboardCreateRoom(region, profile),
+            rtc_channel_name: initialRTCChannelName(this.roomUUID, profile),
             classroom_resource_profile_key: profile.key,
             resource_binding_source: bindingSource,
             resource_bound_at: new Date(),

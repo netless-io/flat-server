@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { healthProbeError } from "./HealthProbeError";
 import { getRTCToken, getRTMToken } from "../v1/utils/AgoraToken";
 import { agoraCloudRecordAcquireRequest } from "../v1/utils/request/agora/Agora";
 import {
@@ -13,6 +14,11 @@ export type ClassroomResourceActiveHealth = {
     agoraCloudRecording?: "ok";
 };
 
+export function healthProbeRTCUID(hexSuffix: string): number {
+    const value = Number.parseInt(String(hexSuffix || "").slice(0, 8), 16);
+    return Number.isSafeInteger(value) && value > 0 ? value : 1;
+}
+
 // This probe deliberately uses the exact credentials and request helpers used
 // by classrooms. A structural config comparison alone cannot detect revoked or
 // expired provider credentials.
@@ -22,7 +28,7 @@ export async function probeClassroomResourceProfile(
     const suffix = randomUUID().replace(/-/g, "");
     const roomUUID = `openflat-health-${suffix}`;
     const userUUID = `health-${suffix}`;
-    const rtcUID = Number(suffix.slice(0, 6).replace(/^0+/, "") || "1");
+    const rtcUID = healthProbeRTCUID(suffix);
 
     const rtmToken = await getRTMToken(userUUID, profile);
     if (!rtmToken) {
@@ -34,24 +40,38 @@ export async function probeClassroomResourceProfile(
         if (!rtcToken) {
             throw new Error(`Agora RTC token signing failed for profile: ${profile.key}`);
         }
-        const acquired = await agoraCloudRecordAcquireRequest(
-            {
-                cname: roomUUID,
-                uid: String(rtcUID),
-                clientRequest: { resourceExpiredHour: 1, scene: 0 },
-            },
-            profile,
-        );
+        let acquired: Awaited<ReturnType<typeof agoraCloudRecordAcquireRequest>>;
+        try {
+            acquired = await agoraCloudRecordAcquireRequest(
+                {
+                    cname: roomUUID,
+                    uid: String(rtcUID),
+                    clientRequest: { resourceExpiredHour: 1, scene: 0 },
+                },
+                profile,
+            );
+        } catch (error) {
+            throw healthProbeError("Agora cloud recording acquire", error);
+        }
         if (!acquired.resourceId) {
             throw new Error(`Agora cloud recording probe failed for profile: ${profile.key}`);
         }
     }
 
-    const whiteboardRoomUUID = await whiteboardCreateRoom(profile.whiteboard.region, profile, 1);
+    let whiteboardRoomUUID: string;
+    try {
+        whiteboardRoomUUID = await whiteboardCreateRoom(profile.whiteboard.region, profile, 1);
+    } catch (error) {
+        throw healthProbeError("Whiteboard create", error);
+    }
     if (!whiteboardRoomUUID) {
         throw new Error(`Whiteboard probe failed for profile: ${profile.key}`);
     }
-    await whiteboardBanRoom(profile.whiteboard.region, whiteboardRoomUUID, profile);
+    try {
+        await whiteboardBanRoom(profile.whiteboard.region, whiteboardRoomUUID, profile);
+    } catch (error) {
+        throw healthProbeError("Whiteboard cleanup", error);
+    }
 
     return {
         tokenSigning: "ok",

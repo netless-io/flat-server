@@ -15,7 +15,9 @@ import { timeExceedRedundancyOneMinute } from "../../utils/CheckTime";
 import { dataSource } from "../../../../../thirdPartyService/TypeORMService";
 import RedisService from "../../../../../thirdPartyService/RedisService";
 import { RedisKey } from "../../../../../utils/Redis";
+import { assertBillingInternalRequest } from "../../../../../classroomResource/BillingInternalRequest";
 import { getClassroomResourceProfile } from "../../../../../classroomResource/Registry";
+import { isRecordingProvider } from "../../../../../classroomResource/RecordingProvider";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -51,13 +53,14 @@ export class RecordAgoraStopped extends AbstractController<RequestType, Response
     };
 
     public async execute(): Promise<Response<ResponseType>> {
+        assertBillingInternalRequest(this.req);
         const { roomUUID, agoraParams } = this.body;
         const userUUID = this.userUUID;
 
-        const roomInfo = await RoomDAO().findOne(["room_status", "updated_at"], {
-            room_uuid: roomUUID,
-            owner_uuid: userUUID,
-        });
+        const roomInfo = await RoomDAO().findOne(
+            ["room_status", "updated_at", "classroom_resource_profile_key"],
+            { room_uuid: roomUUID, owner_uuid: userUUID },
+        );
 
         if (roomInfo === undefined) {
             return {
@@ -76,19 +79,11 @@ export class RecordAgoraStopped extends AbstractController<RequestType, Response
             };
         }
 
-        const record = await RoomRecordDAO().findOne(
-            ["classroom_resource_profile_key", "agora_resource_id", "agora_sid"],
-            { room_uuid: roomUUID, agora_sid: agoraParams.sid },
-        );
-        if (!record || (record.agora_resource_id && record.agora_resource_id !== agoraParams.resourceid)) {
+        const profile = getClassroomResourceProfile(roomInfo.classroom_resource_profile_key);
+        if (!isRecordingProvider(profile, "agora")) {
             return { status: Status.Failed, code: ErrorCode.RecordNotFound };
         }
-        const profile = getClassroomResourceProfile(record.classroom_resource_profile_key);
-        const serverParams = {
-            ...agoraParams,
-            resourceid: record.agora_resource_id || agoraParams.resourceid,
-            sid: record.agora_sid,
-        };
+
         let agoraResponse: ResponseType;
         await dataSource.transaction(async t => {
             await RoomRecordDAO(t).update(
@@ -103,11 +98,11 @@ export class RecordAgoraStopped extends AbstractController<RequestType, Response
 
             const { uid, cname } = await getCloudRecordData(roomUUID, false, profile);
 
-            agoraResponse = await agoraCloudRecordStoppedRequest(serverParams, {
-                uid,
-                cname,
-                clientRequest: {},
-            }, profile);
+            agoraResponse = await agoraCloudRecordStoppedRequest(
+                agoraParams,
+                { uid, cname, clientRequest: {} },
+                profile,
+            );
         });
 
         await RedisService.del(RedisKey.record(roomUUID));

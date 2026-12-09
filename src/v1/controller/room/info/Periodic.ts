@@ -6,7 +6,6 @@ import { RoomPeriodicConfigDAO, RoomPeriodicUserDAO, UserDAO } from "../../../..
 import { AbstractController } from "../../../../abstract/controller";
 import { Controller } from "../../../../decorator/Controller";
 import { RoomPeriodicModel } from "../../../../model/room/RoomPeriodic";
-import { RoomRecordModel } from "../../../../model/room/RoomRecord";
 import { getInviteCode } from "./Utils";
 import { dataSource } from "../../../../thirdPartyService/TypeORMService";
 
@@ -90,16 +89,10 @@ export class PeriodicInfo extends AbstractController<RequestType, ResponseType> 
 
         const rooms: Array<PeriodicSubRooms> = await dataSource
             .createQueryBuilder(RoomPeriodicModel, "rp")
-            .leftJoin(
-                RoomRecordModel,
-                "rr",
-                "rr.room_uuid = rp.fake_room_uuid AND rr.is_delete = false",
-            )
             .addSelect("rp.room_status", "roomStatus")
             .addSelect("rp.begin_time", "beginTime")
             .addSelect("rp.end_time", "endTime")
             .addSelect("rp.fake_room_uuid", "roomUUID")
-            .addSelect("rr.id", "hasRecord")
             .andWhere("rp.periodic_uuid = :periodicUUID", { periodicUUID })
             .andWhere("rp.room_status != :roomStatus", { roomStatus: RoomStatus.Stopped })
             .andWhere("rp.is_delete = false")
@@ -128,13 +121,12 @@ export class PeriodicInfo extends AbstractController<RequestType, ResponseType> 
                     region,
                     inviteCode: await getInviteCode(periodicUUID, this.logger),
                 },
-                rooms: rooms.map(({ roomUUID, roomStatus, beginTime, endTime, hasRecord }) => {
+                rooms: rooms.map(({ roomUUID, roomStatus, beginTime, endTime }) => {
                     return {
                         roomUUID,
                         beginTime: beginTime.valueOf(),
                         endTime: endTime.valueOf(),
                         roomStatus,
-                        hasRecord: !!hasRecord,
                     };
                 }),
             },
@@ -170,7 +162,6 @@ interface ResponseType {
         beginTime: number;
         endTime: number;
         roomStatus: RoomStatus;
-        hasRecord: boolean;
     }>;
 }
 
@@ -179,5 +170,4 @@ interface PeriodicSubRooms {
     beginTime: Date;
     endTime: Date;
     roomStatus: RoomStatus;
-    hasRecord: number | null;
 }

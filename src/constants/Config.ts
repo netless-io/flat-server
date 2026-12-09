@@ -265,7 +265,9 @@ export const Censorship = {
 };
 
 export const Admin = {
-    secret: config.admin?.secret || "",
+    // Deployment/local orchestration may inject the shared control-plane
+    // credential without writing it into a checked-in environment YAML.
+    secret: process.env.FLAT_ADMIN_SECRET || config.admin?.secret || "",
 };
 
 export const MetricsConfig = {

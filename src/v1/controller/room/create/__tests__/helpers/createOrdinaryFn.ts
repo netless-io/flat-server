@@ -9,6 +9,9 @@ export const createOrdinaryFn = (userUUID: string, body: RequestType["body"]): C
         logger,
         req: {
             body,
+            headers: {
+                "x-idempotency-key": `test-create-room-${userUUID}`,
+            },
             user: {
                 userUUID,
             },

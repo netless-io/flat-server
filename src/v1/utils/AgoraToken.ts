@@ -20,8 +20,8 @@ const generateRTCToken = (
 
 const generateRTMToken = (uid: string, profile: ClassroomResourceProfile): string => {
     return RtmTokenBuilder.buildToken(
-        profile.agora.appId,
-        profile.agora.certificate,
+        profile.messagingAgora.appId,
+        profile.messagingAgora.certificate,
         uid,
         RtmRole.Rtm_User,
         0,
@@ -39,13 +39,12 @@ export const getRTCToken = async (
         );
     }
     const rtcKey = RedisKey.agoraRTCRoomUserToken(`${profile.key}:${roomUUID}`, rtcUID);
-    let rtcToken = await RedisService.get(rtcKey);
-
-    if (rtcToken === null) {
-        rtcToken = generateRTCToken(roomUUID, rtcUID, profile);
-        // 23 hour 59 minute
-        await RedisService.set(rtcKey, rtcToken, 60 * 60 * 24 - 60);
-    }
+    // A cached token can be arbitrarily close to expiry when a participant
+    // rejoins. Generation is local and cheap, so every authoritative business
+    // join receives a full 24-hour credential; Redis remains only a legacy
+    // lookup mirror for older callers.
+    const rtcToken = generateRTCToken(roomUUID, rtcUID, profile);
+    await RedisService.set(rtcKey, rtcToken, 60 * 60 * 24 - 60);
 
     return rtcToken;
 };

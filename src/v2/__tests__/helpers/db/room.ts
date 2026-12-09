@@ -4,6 +4,7 @@ import { roomDAO } from "../../../dao";
 import { addHours, addMinutes } from "date-fns/fp";
 import { RoomStatus, RoomType } from "../../../../model/room/Constants";
 import { Region } from "../../../../constants/Project";
+import { getDefaultClassroomResourceProfile } from "../../../../classroomResource/Registry";
 
 export class CreateRoom {
     public constructor(private readonly t: EntityManager) {}
@@ -22,6 +23,10 @@ export class CreateRoom {
     }) {
         await roomDAO.insert(this.t, {
             room_uuid: info.roomUUID,
+            rtc_channel_name: info.roomUUID,
+            classroom_resource_profile_key: getDefaultClassroomResourceProfile().key,
+            resource_binding_source: "test",
+            resource_bound_at: new Date(),
             periodic_uuid: info.periodicUUID,
             owner_uuid: info.ownerUUID,
             title: info.title,

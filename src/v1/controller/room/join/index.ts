@@ -10,6 +10,7 @@ import { RedisKey } from "../../../../utils/Redis";
 import { parseError } from "../../../../logger";
 import { ControllerError } from "../../../../error/ControllerError";
 import { ErrorCode } from "../../../../ErrorCode";
+import { assertBillingInternalRequest } from "../../../../classroomResource/BillingInternalRequest";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -30,6 +31,7 @@ export class JoinRoom extends AbstractController<RequestType, ResponseType> {
     };
 
     public async execute(): Promise<Response<ResponseType>> {
+        assertBillingInternalRequest(this.req);
         const userUUID = this.userUUID;
 
         let uuid: string = this.body.uuid;

@@ -4,11 +4,16 @@ import { ErrorCode } from "../../../../ErrorCode";
 import { RoomDAO, RoomRecordDAO } from "../../../../dao";
 import { roomIsRunning } from "../utils/RoomStatus";
 import { Controller } from "../../../../decorator/Controller";
+import { assertBillingInternalRequest } from "../../../../classroomResource/BillingInternalRequest";
 import { AbstractController } from "../../../../abstract/controller";
+import { getClassroomResourceProfile } from "../../../../classroomResource/Registry";
+import { isRecordingProvider } from "../../../../classroomResource/RecordingProvider";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
-    // the logic here is consistent with room/record/stopped
+    // Legacy Agora behavior: both routes only refresh the persisted end time.
+    // The actual Agora worker stop is handled by room/record/agora/stopped or
+    // room/update-status/stopped, exactly as it was before the RTC split.
     path: ["room/record/stopped", "room/record/update-end-time"],
     auth: true,
 })
@@ -26,19 +31,32 @@ export class RecordStopped extends AbstractController<RequestType, ResponseType>
     };
 
     public async execute(): Promise<Response<ResponseType>> {
+        assertBillingInternalRequest(this.req);
         const { roomUUID } = this.body;
         const userUUID = this.userUUID;
 
-        const roomInfo = await RoomDAO().findOne(["room_status"], {
-            room_uuid: roomUUID,
-            owner_uuid: userUUID,
-        });
+        const roomInfo = await RoomDAO().findOne(
+            ["room_status", "classroom_resource_profile_key"],
+            {
+                room_uuid: roomUUID,
+                owner_uuid: userUUID,
+            },
+        );
 
         if (roomInfo === undefined) {
             return {
                 status: Status.Failed,
                 code: ErrorCode.RoomNotFound,
             };
+        }
+
+        if (
+            !isRecordingProvider(
+                getClassroomResourceProfile(roomInfo.classroom_resource_profile_key),
+                "agora",
+            )
+        ) {
+            return { status: Status.Failed, code: ErrorCode.RecordNotFound };
         }
 
         if (!roomIsRunning(roomInfo.room_status)) {

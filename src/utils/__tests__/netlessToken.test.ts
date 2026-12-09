@@ -13,9 +13,10 @@ import { v4 } from "uuid";
 const namespace = "[utils][utils-netless-token]";
 
 test(`${namespace} - createWhiteboardSDKToken`, ava => {
-    const expireAtOffset = Date.now() - 1000;
+    const startedAt = Date.now();
 
     const sdkToken = createWhiteboardSDKToken(1);
+    const finishedAt = Date.now();
 
     ava.true(sdkToken.startsWith(TokenPrefix.SDK));
 
@@ -32,8 +33,8 @@ test(`${namespace} - createWhiteboardSDKToken`, ava => {
 
     ava.is(tokenObject.ak, Whiteboard.accessKey);
 
-    ava.true(Number(tokenObject.expireAt) >= expireAtOffset);
-    ava.true(Number(tokenObject.expireAt) <= Date.now());
+    ava.true(Number(tokenObject.expireAt) >= startedAt + 1);
+    ava.true(Number(tokenObject.expireAt) <= finishedAt + 1);
 });
 
 test(`${namespace} - createWhiteboardSDKToken default value`, ava => {

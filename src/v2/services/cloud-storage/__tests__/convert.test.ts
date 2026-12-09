@@ -366,7 +366,11 @@ test.serial(`${namespace} - start whiteboard projector - success`, async ava => 
 
     ava.is(Schema.check(CloudStorageConvertStartReturnSchema, result), null);
     ava.is(result.resourceType, FileResourceType.WhiteboardProjector);
-    ava.is(result.whiteboardProjector.taskUUID, taskUUID);
+    if (result.resourceType === FileResourceType.WhiteboardProjector) {
+        ava.is(result.whiteboardProjector.taskUUID, taskUUID);
+    } else {
+        ava.fail("expected projector task");
+    }
 
     const dbResult = await cloudStorageFilesDAO.findOne(t, "payload", {
         file_uuid: fileUUID,
@@ -380,6 +384,70 @@ test.serial(`${namespace} - start whiteboard projector - success`, async ava => 
     stubAxios.restore();
     await releaseRunner();
 });
+
+test.serial(
+    `${namespace} - start whiteboard projector - fall back when projector is disabled`,
+    async ava => {
+        const { t, releaseRunner } = await useTransaction();
+        const { createCloudStorageFiles } = testService(t);
+
+        const fileInfo = infoByType(FileResourceType.WhiteboardProjector);
+        const { fileUUID, fileURL, payload } = await createCloudStorageFiles.full({
+            ...fileInfo,
+            payload: {
+                ...fileInfo.payload,
+                convertStep: FileConvertStep.None,
+            },
+        });
+
+        const projectorError = Object.assign(new Error("projector disabled"), {
+            isAxiosError: true,
+            response: {
+                status: 403,
+                data: { title: "service not enable" },
+            },
+        });
+        const taskUUID = v4();
+        const stubAxios = sinon.stub(ax, "post");
+        stubAxios.onFirstCall().rejects(projectorError);
+        stubAxios.onSecondCall().resolves({ data: { uuid: taskUUID } });
+
+        const cloudStorageConvertSVC = new CloudStorageConvertService(ids(), t, v4());
+        const result = await cloudStorageConvertSVC.startWhiteboardProjector(
+            fileUUID,
+            fileURL,
+            payload as WhiteboardProjectorPayload,
+        );
+
+        ava.is(result.resourceType, FileResourceType.WhiteboardConvert);
+        if (result.resourceType === FileResourceType.WhiteboardConvert) {
+            ava.is(result.whiteboardConvert.taskUUID, taskUUID);
+        } else {
+            ava.fail("expected static conversion fallback task");
+        }
+        ava.is(stubAxios.callCount, 2);
+        ava.true(String(stubAxios.firstCall.args[0]).includes("/projector/tasks"));
+        ava.true(String(stubAxios.secondCall.args[0]).includes("/services/conversion/tasks"));
+
+        const dbResult = await cloudStorageFilesDAO.findOne(t, ["resource_type", "payload"], {
+            file_uuid: fileUUID,
+        });
+        ava.truthy(dbResult);
+        if (dbResult) {
+            ava.is(dbResult.resource_type, FileResourceType.WhiteboardConvert);
+            ava.is((dbResult.payload as WhiteboardConvertPayload).taskUUID, taskUUID);
+            ava.is(
+                (dbResult.payload as WhiteboardConvertPayload).convertStep,
+                FileConvertStep.Converting,
+            );
+        } else {
+            ava.fail("expected persisted cloud storage file");
+        }
+
+        stubAxios.restore();
+        await releaseRunner();
+    },
+);
 
 test(`${namespace} - finish whiteboard projector - convertStep already Done`, async ava => {
     const { t, releaseRunner } = await useTransaction();

@@ -21,7 +21,7 @@ import { cloudStorageFilesDAO } from "../../dao";
 import { CloudStorageInfoService } from "./info";
 import { WhiteboardConversionService } from "../whiteboard/conversion";
 import { WhiteboardTokenService } from "../whiteboard/token";
-import { WhiteboardProjectorService } from "../whiteboard/projector";
+import { isProjectorServiceNotEnabled, WhiteboardProjectorService } from "../whiteboard/projector";
 import { parseError } from "../../../logger";
 
 export class CloudStorageConvertService {
@@ -101,6 +101,7 @@ export class CloudStorageConvertService {
         fileUUID: string,
         fileURL: string,
         payload: WhiteboardConvertPayload,
+        replaceResourceType = false,
     ): Promise<WhiteboardConvertInfo> {
         this.logger.debug("start whiteboard convert");
 
@@ -137,6 +138,9 @@ export class CloudStorageConvertService {
         await cloudStorageFilesDAO.update(
             this.DBTransaction,
             {
+                ...(replaceResourceType
+                    ? { resource_type: FileResourceType.WhiteboardConvert }
+                    : {}),
                 payload: {
                     taskUUID,
                     taskToken,
@@ -208,7 +212,7 @@ export class CloudStorageConvertService {
         fileUUID: string,
         fileURL: string,
         payload: WhiteboardProjectorPayload,
-    ): Promise<WhiteboardProjectorInfo> {
+    ): Promise<WhiteboardProjectorInfo | WhiteboardConvertInfo> {
         this.logger.debug("start whiteboard projector");
 
         if (payload.convertStep !== FileConvertStep.None) {
@@ -217,10 +221,18 @@ export class CloudStorageConvertService {
 
         const whiteboardProjectorSVC = new WhiteboardProjectorService(this.ids);
 
-        const taskUUID = await whiteboardProjectorSVC.create(fileURL).catch(error => {
+        let taskUUID: string | undefined;
+        try {
+            taskUUID = await whiteboardProjectorSVC.create(fileURL);
+        } catch (error) {
+            if (isProjectorServiceNotEnabled(error)) {
+                this.logger.warn(
+                    "projector service is not enabled; falling back to static conversion",
+                );
+                return this.startWhiteboardConvert(fileUUID, fileURL, payload, true);
+            }
             this.logger.error("request failed", parseError(error));
-            return null;
-        });
+        }
         if (!taskUUID) {
             await cloudStorageFilesDAO.update(
                 // we don't want to rollback this action

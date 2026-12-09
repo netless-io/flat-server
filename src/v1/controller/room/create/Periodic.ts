@@ -32,6 +32,7 @@ import {
     enqueueClassroomResourceConfirmation,
     findClassroomCreationOperation,
 } from "../../../../classroomResource/ConfirmationOutbox";
+import { initialRTCChannelName } from "../../../../classroomResource/RTCChannel";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -211,6 +212,10 @@ export class CreatePeriodic extends AbstractController<RequestType, ResponseType
                             room_status: RoomStatus.Idle,
                             room_uuid: roomData[0].fake_room_uuid,
                             whiteboard_room_uuid: await whiteboardCreateRoom(region, profile),
+                            rtc_channel_name: initialRTCChannelName(
+                                roomData[0].fake_room_uuid,
+                                profile,
+                            ),
                             classroom_resource_profile_key: profile.key,
                             resource_binding_source: "periodic_inherited",
                             resource_bound_at: new Date(),

@@ -9,6 +9,8 @@ import { ax } from "../../../../utils/Axios";
 import { FilterValue, removeEmptyValue } from "../../../../../utils/Object";
 import { createOrdinaryFn } from "./helpers/createOrdinaryFn";
 import { ErrorCode } from "../../../../../ErrorCode";
+import axios from "axios";
+import { getDefaultClassroomResourceProfile } from "../../../../../classroomResource/Registry";
 
 const namespace = "[api][api-v1][api-room][api-room-create][api-room-create-ordinary]";
 
@@ -41,6 +43,18 @@ test(`${namespace} - create normal`, async ava => {
             },
         }),
     );
+    const billingPost = sinon.stub(axios, "post").resolves({
+        data: {
+            data: {
+                operationID: `test-create-room-${userUUID}`,
+                reservationStatus: "reserved",
+                resourceProfileKey: getDefaultClassroomResourceProfile().key,
+                assignmentSource: "test",
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            },
+        },
+    });
+    ava.teardown(() => billingPost.restore());
 
     const result = await createOrdinary.execute();
 

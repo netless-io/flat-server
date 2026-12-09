@@ -32,15 +32,12 @@ const agoraCloudRecordingRequest = async <REQ, RESP>(
         Authorization: authorization,
         "Content-Type": "application/json",
     };
+    const options = { headers };
 
     if (data) {
-        response = await ax.post(`${agoraCloudRecording}/${path}`, data, {
-            headers,
-        });
+        response = await ax.post(`${agoraCloudRecording}/${path}`, data, options);
     } else {
-        response = await ax.get(`${agoraCloudRecording}/${path}`, {
-            headers,
-        });
+        response = await ax.get(`${agoraCloudRecording}/${path}`, options);
     }
 
     return response.data;

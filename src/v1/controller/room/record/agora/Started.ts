@@ -15,7 +15,10 @@ import { Controller } from "../../../../../decorator/Controller";
 import { dataSource } from "../../../../../thirdPartyService/TypeORMService";
 import RedisService from "../../../../../thirdPartyService/RedisService";
 import { RedisKey } from "../../../../../utils/Redis";
+import { assertBillingInternalRequest } from "../../../../../classroomResource/BillingInternalRequest";
 import { getClassroomResourceProfile } from "../../../../../classroomResource/Registry";
+import { isRecordingProvider } from "../../../../../classroomResource/RecordingProvider";
+import { deriveMaxVisibleSlots } from "../../../../../classroomResource/RecordingLayout";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -53,11 +56,16 @@ export class RecordAgoraStarted extends AbstractController<RequestType, Response
     };
 
     public async execute(): Promise<Response<ResponseType>> {
+        assertBillingInternalRequest(this.req);
         const { roomUUID, agoraParams, agoraData } = this.body;
         const userUUID = this.userUUID;
 
         // Limit width less than 1920 and greater than 96, height less than 1080 and greater than 96.
         const transcodingConfig = agoraData.clientRequest.recordingConfig?.transcodingConfig;
+        if (transcodingConfig?.layoutConfig) {
+            transcodingConfig.layoutConfig = transcodingConfig.layoutConfig.slice(0, 12);
+        }
+        const maxVisibleSlots = deriveMaxVisibleSlots(transcodingConfig);
         if (transcodingConfig) {
             let { width, height } = transcodingConfig;
             let shouldUpdate = false;
@@ -96,10 +104,13 @@ export class RecordAgoraStarted extends AbstractController<RequestType, Response
             }
         }
 
-        const roomInfo = await RoomDAO().findOne(["room_status", "has_record", "classroom_resource_profile_key"], {
-            room_uuid: roomUUID,
-            owner_uuid: userUUID,
-        });
+        const roomInfo = await RoomDAO().findOne(
+            ["room_status", "has_record", "classroom_resource_profile_key"],
+            {
+                room_uuid: roomUUID,
+                owner_uuid: userUUID,
+            },
+        );
 
         if (roomInfo === undefined) {
             return {
@@ -115,45 +126,55 @@ export class RecordAgoraStarted extends AbstractController<RequestType, Response
             };
         }
 
-        let agoraResponse: ResponseType;
         const profile = getClassroomResourceProfile(roomInfo.classroom_resource_profile_key);
+        if (!isRecordingProvider(profile, "agora")) {
+            return { status: Status.Failed, code: ErrorCode.RecordNotFound };
+        }
+
+        let agoraResponse: ResponseType;
         await dataSource.transaction(async t => {
             const { uid, cname, token } = await getCloudRecordData(roomUUID, true, profile);
 
-            agoraResponse = await agoraCloudRecordStartedRequest(agoraParams, {
-                uid,
-                cname,
-                clientRequest: {
-                    ...agoraData.clientRequest,
-                    token,
-                    storageConfig: {
-                        vendor: profile.cloudRecording.vendor,
-                        region: profile.cloudRecording.region,
-                        bucket: profile.cloudRecording.bucket,
-                        accessKey: profile.cloudRecording.accessId,
-                        secretKey: profile.cloudRecording.accessSecret,
-                        fileNamePrefix: [profile.cloudRecording.folder, roomUUID.replace(/-/g, "")],
+            agoraResponse = await agoraCloudRecordStartedRequest(
+                agoraParams,
+                {
+                    uid,
+                    cname,
+                    clientRequest: {
+                        ...agoraData.clientRequest,
+                        token,
+                        storageConfig: {
+                            vendor: profile.cloudRecording.vendor,
+                            region: profile.cloudRecording.region,
+                            bucket: profile.cloudRecording.bucket,
+                            accessKey: profile.cloudRecording.accessId,
+                            secretKey: profile.cloudRecording.accessSecret,
+                            fileNamePrefix: [
+                                profile.cloudRecording.folder,
+                                roomUUID.replace(/-/g, ""),
+                            ],
+                        },
                     },
                 },
-            }, profile);
+                profile,
+            );
 
             const currentTime = new Date();
-            const acquired = await RoomRecordDAO(t).findOne(
-                ["id", "classroom_resource_profile_key"],
-                { room_uuid: roomUUID, agora_resource_id: agoraParams.resourceid },
-            );
-            if (!acquired || acquired.classroom_resource_profile_key !== profile.key) {
-                throw new Error("recording acquire session not found or profile mismatch");
-            }
-            await RoomRecordDAO(t).update(
-                {
-                    begin_time: currentTime,
-                    end_time: currentTime,
-                    agora_sid: agoraResponse.sid,
-                    recording_status: "recording",
-                },
-                { id: acquired.id },
-            );
+            await RoomRecordDAO(t).insert({
+                room_uuid: roomUUID,
+                begin_time: currentTime,
+                end_time: currentTime,
+                agora_sid: agoraResponse.sid,
+                recording_channel_name: cname,
+                agora_resource_id: agoraResponse.resourceId,
+                classroom_resource_profile_key: profile.key,
+                recording_status: "recording",
+                max_visible_slots: maxVisibleSlots,
+                recording_storage_bucket: profile.cloudRecording.bucket,
+                // Snapshot the directory actually sent in fileNamePrefix.
+                // Playback origin/environment labels are not object paths.
+                recording_storage_prefix: profile.cloudRecording.folder,
+            });
 
             if (!roomInfo.has_record) {
                 await RoomDAO().update(

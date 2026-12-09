@@ -4,6 +4,22 @@ import { WhiteboardTokenService } from "./token";
 import { Whiteboard } from "../../../constants/Config";
 import { determineType } from "../../../v1/controller/cloudStorage/convert/Utils";
 import { WhiteboardConversionService } from "./conversion";
+import axios from "axios";
+
+export function isProjectorServiceNotEnabled(error: unknown): boolean {
+    if (!axios.isAxiosError(error) || error.response?.status !== 403) {
+        return false;
+    }
+
+    // Netless has returned both the legacy top-level error body and the newer
+    // envelope used by the current CN API. Treat both as the same capability
+    // response so Projector can fall back to static conversion.
+    const body = error.response.data as
+        | { title?: unknown; error?: { title?: unknown } | null }
+        | undefined;
+    const title = body?.title ?? body?.error?.title;
+    return typeof title === "string" && title.trim().toLowerCase() === "service not enable";
+}
 
 export class WhiteboardProjectorService {
     private readonly logger = createLoggerService<"WhiteboardProject">({

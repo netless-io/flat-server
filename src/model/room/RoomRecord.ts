@@ -33,6 +33,9 @@ export class RoomRecordModel extends Content {
     })
     agora_sid: string;
 
+    @Column({ length: 64, default: "" })
+    recording_channel_name: string;
+
     @Index("room_records_classroom_resource_profile_index")
     @Column({
         length: 64,
@@ -41,10 +44,18 @@ export class RoomRecordModel extends Content {
 
     @Index("room_records_agora_resource_id_index")
     @Column({
-        length: 128,
+        length: 512,
+        charset: "ascii",
+        collation: "ascii_bin",
         default: "",
     })
     agora_resource_id: string;
+
+    @Column({
+        type: "smallint",
+        nullable: true,
+    })
+    max_visible_slots: number | null;
 
     @Column({
         length: 32,

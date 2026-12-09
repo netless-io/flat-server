@@ -4,7 +4,13 @@ import { ErrorCode } from "../../../../ErrorCode";
 import { RoomDAO, RoomRecordDAO } from "../../../../dao";
 import { roomIsRunning } from "../utils/RoomStatus";
 import { Controller } from "../../../../decorator/Controller";
+import { assertBillingInternalRequest } from "../../../../classroomResource/BillingInternalRequest";
 import { AbstractController } from "../../../../abstract/controller";
+import { dataSource } from "../../../../thirdPartyService/TypeORMService";
+import {
+    RecordingFenceError,
+    withRecordingStartFence,
+} from "../../../../classroomResource/RecordingFence";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -25,56 +31,52 @@ export class RecordStarted extends AbstractController<RequestType, ResponseType>
     };
 
     public async execute(): Promise<Response<ResponseType>> {
+        assertBillingInternalRequest(this.req);
         const { roomUUID } = this.body;
         const userUUID = this.userUUID;
 
-        const roomInfo = await RoomDAO().findOne(
-            ["has_record", "room_status", "classroom_resource_profile_key"],
-            {
-                room_uuid: roomUUID,
-                owner_uuid: userUUID,
-            },
-        );
-
-        if (roomInfo === undefined) {
-            return {
-                status: Status.Failed,
-                code: ErrorCode.RoomNotFound,
-            };
-        }
-
-        if (!roomIsRunning(roomInfo.room_status)) {
-            return {
-                status: Status.Failed,
-                code: ErrorCode.RoomNotIsRunning,
-            };
-        }
-
-        const currentTime = new Date();
-        await RoomRecordDAO().insert({
-            room_uuid: roomUUID,
-            begin_time: currentTime,
-            end_time: currentTime,
-            classroom_resource_profile_key: roomInfo.classroom_resource_profile_key,
-            recording_status: "started",
-        });
-        if (!roomInfo.has_record) {
-            await RoomDAO().update(
-                {
-                    has_record: true,
+        try {
+            return await withRecordingStartFence(
+                dataSource,
+                roomUUID,
+                userUUID,
+                async (manager, room) => {
+                    if (!roomIsRunning(room.roomStatus)) {
+                        throw new RecordingFenceError("not_running");
+                    }
+                    const currentTime = new Date();
+                    await RoomRecordDAO(manager).insert({
+                        room_uuid: roomUUID,
+                        begin_time: currentTime,
+                        end_time: currentTime,
+                        classroom_resource_profile_key: room.profileKey,
+                        recording_status: "started",
+                    });
+                    if (!room.hasRecord) {
+                        await RoomDAO(manager).update(
+                            { has_record: true },
+                            { room_uuid: roomUUID },
+                            ["id", "ASC"],
+                            1,
+                        );
+                    }
+                    return { status: Status.Success, data: {} };
                 },
-                {
-                    room_uuid: roomUUID,
-                },
-                ["id", "ASC"],
-                1,
             );
+        } catch (error) {
+            if (error instanceof RecordingFenceError) {
+                return {
+                    status: Status.Failed,
+                    code:
+                        error.kind === "not_found"
+                            ? ErrorCode.RoomNotFound
+                            : error.kind === "not_running"
+                              ? ErrorCode.RoomNotIsRunning
+                              : ErrorCode.ServerFail,
+                };
+            }
+            throw error;
         }
-
-        return {
-            status: Status.Success,
-            data: {},
-        };
     }
 
     public errorHandler(error: Error): ResponseError {

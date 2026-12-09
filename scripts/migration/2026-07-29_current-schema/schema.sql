@@ -153,6 +153,7 @@ CREATE TABLE `rooms` (
   `end_time` datetime(3) NOT NULL COMMENT 'room end time',
   `region` enum('cn-hz','us-sv','sg','in-mum','gb-lon') NOT NULL,
   `whiteboard_room_uuid` varchar(40) NOT NULL,
+  `rtc_channel_name` varchar(64) NULL,
   `classroom_resource_profile_key` varchar(64) NOT NULL,
   `resource_binding_source` varchar(32) NOT NULL,
   `resource_bound_at` datetime(3) NOT NULL,
@@ -167,6 +168,7 @@ CREATE TABLE `rooms` (
   KEY `rooms_room_status_index` (`room_status`),
   KEY `rooms_begin_time_index` (`begin_time`),
   UNIQUE KEY `rooms_whiteboard_room_uuid_uindex` (`whiteboard_room_uuid`),
+  UNIQUE KEY `rooms_rtc_channel_name_uindex` (`rtc_channel_name`),
   KEY `rooms_classroom_resource_profile_index` (`classroom_resource_profile_key`),
   KEY `rooms_is_delete_index` (`is_delete`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -242,8 +244,10 @@ CREATE TABLE `room_records` (
   `begin_time` datetime(3) NOT NULL COMMENT 'room record begin time',
   `end_time` datetime(3) NOT NULL COMMENT 'room record end time',
   `agora_sid` varchar(40) NOT NULL DEFAULT '' COMMENT 'agora record id',
+  `recording_channel_name` varchar(64) NOT NULL DEFAULT '',
   `classroom_resource_profile_key` varchar(64) NOT NULL,
-  `agora_resource_id` varchar(128) NOT NULL DEFAULT '',
+  `agora_resource_id` varchar(512) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
+  `max_visible_slots` smallint NULL,
   `recording_status` varchar(32) NOT NULL DEFAULT 'legacy',
   `recording_storage_bucket` varchar(191) NOT NULL DEFAULT '',
   `recording_storage_prefix` varchar(191) NOT NULL DEFAULT '',
@@ -271,6 +275,32 @@ CREATE TABLE `room_users` (
   KEY `room_users_is_delete_index` (`is_delete`),
   UNIQUE KEY `room_users_room_uuid_rtc_uid_uindex` (`room_uuid`, `rtc_uid`),
   UNIQUE KEY `room_users_room_uuid_user_uuid_uindex` (`room_uuid`, `user_uuid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `room_user_sessions` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  `version` int NOT NULL,
+  `session_uuid` varchar(36) NOT NULL,
+  `room_uuid` varchar(40) NOT NULL,
+  `periodic_uuid` varchar(40) NOT NULL DEFAULT '',
+  `user_uuid` varchar(40) NOT NULL,
+  `status` enum('admitted','left','failed') NOT NULL DEFAULT 'admitted',
+  `source` varchar(32) NOT NULL DEFAULT 'live_join',
+  `admitted_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `left_at` datetime(3) NULL,
+  `last_seen_at` datetime(3) NULL,
+  `is_delete` tinyint NOT NULL DEFAULT 0,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `room_user_sessions_session_uuid_uindex` (`session_uuid`),
+  KEY `room_user_sessions_room_uuid_index` (`room_uuid`),
+  KEY `room_user_sessions_periodic_uuid_index` (`periodic_uuid`),
+  KEY `room_user_sessions_user_uuid_index` (`user_uuid`),
+  KEY `room_user_sessions_status_index` (`status`),
+  KEY `room_user_sessions_admitted_at_index` (`admitted_at`),
+  KEY `room_user_sessions_is_delete_index` (`is_delete`),
+  KEY `room_user_sessions_history_index` (`user_uuid`, `status`, `is_delete`, `room_uuid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE `user_agora` (
@@ -473,5 +503,153 @@ CREATE TABLE IF NOT EXISTS `classroom_resource_binding_migrations` (
   KEY `idx_classroom_resource_binding_migrations_room` (`room_uuid`),
   KEY `idx_classroom_resource_binding_migrations_created` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Expand phase for crash-safe provider migration.
+--
+-- rtc_channel_name deliberately remains nullable in this phase. That keeps
+-- the DDL compatible with old Flat Server writers during a rolling deploy;
+-- the contract migration may run only after every writer has been upgraded.
+-- Re-running this file also backfills rows written by an old replica during
+-- the mixed-version window.
+SET @ddl = IF(
+  EXISTS(
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'classroom_resource_binding_migrations'
+       AND column_name = 'source_preexisting_rule_ids'
+  ),
+  'DO 0',
+  'ALTER TABLE `classroom_resource_binding_migrations` ADD COLUMN `source_preexisting_rule_ids` TEXT NULL AFTER `status`'
+);
+PREPARE migration_stmt FROM @ddl;
+EXECUTE migration_stmt;
+DEALLOCATE PREPARE migration_stmt;
+
+SET @ddl = IF(
+  EXISTS(
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'classroom_resource_binding_migrations'
+       AND column_name = 'source_disconnect_rule_ids'
+  ),
+  'DO 0',
+  'ALTER TABLE `classroom_resource_binding_migrations` ADD COLUMN `source_disconnect_rule_ids` TEXT NULL AFTER `source_preexisting_rule_ids`'
+);
+PREPARE migration_stmt FROM @ddl;
+EXECUTE migration_stmt;
+DEALLOCATE PREPARE migration_stmt;
+
+SET @ddl = IF(
+  EXISTS(
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'classroom_resource_binding_migrations'
+       AND column_name = 'target_rtc_channel_name'
+  ),
+  'DO 0',
+  'ALTER TABLE `classroom_resource_binding_migrations` ADD COLUMN `target_rtc_channel_name` VARCHAR(64) NULL AFTER `target_profile_key`'
+);
+PREPARE migration_stmt FROM @ddl;
+EXECUTE migration_stmt;
+DEALLOCATE PREPARE migration_stmt;
+
+SET @ddl = IF(
+  EXISTS(
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'rooms'
+       AND column_name = 'rtc_channel_name'
+  ),
+  'DO 0',
+  'ALTER TABLE `rooms` ADD COLUMN `rtc_channel_name` VARCHAR(64) NULL AFTER `whiteboard_room_uuid`'
+);
+PREPARE migration_stmt FROM @ddl;
+EXECUTE migration_stmt;
+DEALLOCATE PREPARE migration_stmt;
+
+UPDATE `rooms`
+   SET `rtc_channel_name` = `room_uuid`
+ WHERE `rtc_channel_name` IS NULL OR TRIM(`rtc_channel_name`) = '';
+
+SET @ddl = IF(
+  EXISTS(
+    SELECT 1 FROM information_schema.statistics
+     WHERE table_schema = DATABASE()
+       AND table_name = 'rooms'
+       AND index_name = 'rooms_rtc_channel_name_uindex'
+  ),
+  'DO 0',
+  'ALTER TABLE `rooms` ADD UNIQUE KEY `rooms_rtc_channel_name_uindex` (`rtc_channel_name`)'
+);
+PREPARE migration_stmt FROM @ddl;
+EXECUTE migration_stmt;
+DEALLOCATE PREPARE migration_stmt;
+
+-- Contract phase for rooms.rtc_channel_name.
+--
+-- DO NOT run this file while any old Flat Server writer is live. The old
+-- binary does not populate rtc_channel_name and will fail every room INSERT
+-- after the column becomes NOT NULL. Run the expand migration again first,
+-- prove that all writers use the new schema, and only then run this contract.
+
+UPDATE `rooms`
+   SET `rtc_channel_name` = `room_uuid`
+ WHERE `rtc_channel_name` IS NULL OR TRIM(`rtc_channel_name`) = '';
+
+DROP PROCEDURE IF EXISTS `openflat_assert_rtc_channel_contract_ready`;
+DELIMITER $$
+CREATE PROCEDURE `openflat_assert_rtc_channel_contract_ready`()
+BEGIN
+  IF EXISTS (
+    SELECT 1
+      FROM `rooms`
+     WHERE `rtc_channel_name` IS NULL OR TRIM(`rtc_channel_name`) = ''
+     LIMIT 1
+  ) THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'rtc_channel_name contract blocked: unresolved room channel';
+  END IF;
+
+  IF (
+    SELECT COUNT(*)
+      FROM information_schema.statistics
+     WHERE table_schema = DATABASE()
+       AND table_name = 'rooms'
+       AND index_name = 'rooms_rtc_channel_name_uindex'
+       AND non_unique = 0
+  ) <> 1 OR NOT EXISTS (
+    SELECT 1
+      FROM information_schema.statistics
+     WHERE table_schema = DATABASE()
+       AND table_name = 'rooms'
+       AND index_name = 'rooms_rtc_channel_name_uindex'
+       AND non_unique = 0
+       AND seq_in_index = 1
+       AND column_name = 'rtc_channel_name'
+  ) THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'rtc_channel_name contract blocked: unique index missing';
+  END IF;
+END$$
+DELIMITER ;
+
+CALL `openflat_assert_rtc_channel_contract_ready`();
+DROP PROCEDURE IF EXISTS `openflat_assert_rtc_channel_contract_ready`;
+
+SET @ddl = IF(
+  EXISTS(
+    SELECT 1
+      FROM information_schema.columns
+     WHERE table_schema = DATABASE()
+       AND table_name = 'rooms'
+       AND column_name = 'rtc_channel_name'
+       AND is_nullable = 'NO'
+  ),
+  'DO 0',
+  'ALTER TABLE `rooms` MODIFY COLUMN `rtc_channel_name` VARCHAR(64) NOT NULL'
+);
+PREPARE migration_stmt FROM @ddl;
+EXECUTE migration_stmt;
+DEALLOCATE PREPARE migration_stmt;
 
 SET FOREIGN_KEY_CHECKS = 1;

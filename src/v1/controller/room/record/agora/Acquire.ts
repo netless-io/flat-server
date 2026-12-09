@@ -1,7 +1,7 @@
 import { FastifySchema, Response, ResponseError } from "../../../../../types/Server";
 import { Status } from "../../../../../constants/Project";
 import { ErrorCode } from "../../../../../ErrorCode";
-import { RoomDAO, RoomRecordDAO } from "../../../../../dao";
+import { RoomDAO } from "../../../../../dao";
 import { roomIsRunning } from "../../utils/RoomStatus";
 import { agoraCloudRecordAcquireRequest } from "../../../../utils/request/agora/Agora";
 import {
@@ -11,7 +11,9 @@ import {
 import { getCloudRecordData } from "../../utils/Agora";
 import { AbstractController } from "../../../../../abstract/controller";
 import { Controller } from "../../../../../decorator/Controller";
+import { assertBillingInternalRequest } from "../../../../../classroomResource/BillingInternalRequest";
 import { getClassroomResourceProfile } from "../../../../../classroomResource/Registry";
+import { isRecordingProvider } from "../../../../../classroomResource/RecordingProvider";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -37,13 +39,17 @@ export class RecordAgoraAcquire extends AbstractController<RequestType, Response
     };
 
     public async execute(): Promise<Response<ResponseType>> {
+        assertBillingInternalRequest(this.req);
         const { roomUUID, agoraData } = this.body;
         const userUUID = this.userUUID;
 
-        const roomInfo = await RoomDAO().findOne(["room_status", "classroom_resource_profile_key"], {
-            room_uuid: roomUUID,
-            owner_uuid: userUUID,
-        });
+        const roomInfo = await RoomDAO().findOne(
+            ["room_status", "classroom_resource_profile_key"],
+            {
+                room_uuid: roomUUID,
+                owner_uuid: userUUID,
+            },
+        );
 
         if (roomInfo === undefined) {
             return {
@@ -60,28 +66,16 @@ export class RecordAgoraAcquire extends AbstractController<RequestType, Response
         }
 
         const profile = getClassroomResourceProfile(roomInfo.classroom_resource_profile_key);
+        if (!isRecordingProvider(profile, "agora")) {
+            return { status: Status.Failed, code: ErrorCode.RecordNotFound };
+        }
+
         const { uid, cname } = await getCloudRecordData(roomUUID, false, profile);
 
         const agoraResponse = await agoraCloudRecordAcquireRequest(
-            {
-                uid,
-                cname,
-                clientRequest: agoraData.clientRequest,
-            },
+            { uid, cname, clientRequest: agoraData.clientRequest },
             profile,
         );
-        const now = new Date();
-        await RoomRecordDAO().insert({
-            room_uuid: roomUUID,
-            begin_time: now,
-            end_time: now,
-            agora_sid: "",
-            agora_resource_id: agoraResponse.resourceId,
-            classroom_resource_profile_key: profile.key,
-            recording_status: "acquired",
-            recording_storage_bucket: profile.cloudRecording.bucket,
-            recording_storage_prefix: `${profile.cloudRecording.prefix}/${profile.cloudRecording.folder}`,
-        });
 
         return {
             status: Status.Success,

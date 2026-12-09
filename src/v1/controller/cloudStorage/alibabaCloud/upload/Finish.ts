@@ -16,6 +16,8 @@ import { isWhiteboardCourseware } from "../../convert/Utils";
 import { FileConvertStep, FileResourceType } from "../../../../../model/cloudStorage/Constants";
 import { dataSource } from "../../../../../thirdPartyService/TypeORMService";
 import { Whiteboard } from "../../../../../constants/Config";
+import { getUserEntitlements } from "../../../../../classroomResource/BillingEntitlementClient";
+import { releaseCloudStorageUpload } from "../../../../../classroomResource/CloudStorageQuotaReservation";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -46,11 +48,12 @@ export class AlibabaCloudUploadFinish extends AbstractController<RequestType, Re
 
         const fileInfo = await RedisService.hmget(
             RedisKey.cloudStorageFileInfo(userUUID, fileUUID),
-            ["fileName", "fileSize"],
+            ["fileName", "fileSize", "quotaBytes"],
         );
 
         const fileName = fileInfo[0];
         const fileSize = Number(fileInfo[1]);
+        const persistedQuotaBytes = fileInfo[2] == null ? Number.NaN : Number(fileInfo[2]);
 
         if (!fileName || Number.isNaN(fileSize)) {
             return {
@@ -68,7 +71,11 @@ export class AlibabaCloudUploadFinish extends AbstractController<RequestType, Re
             };
         }
 
-        const { fail, totalUsage } = await checkTotalUsage(userUUID, fileSize);
+        const quotaBytes =
+            Number.isSafeInteger(persistedQuotaBytes) && persistedQuotaBytes >= 0
+                ? persistedQuotaBytes
+                : (await getUserEntitlements(userUUID)).cloudStorageQuotaBytes;
+        const { fail, totalUsage } = await checkTotalUsage(userUUID, fileSize, quotaBytes);
 
         if (fail) {
             return {
@@ -95,8 +102,8 @@ export class AlibabaCloudUploadFinish extends AbstractController<RequestType, Re
                     resource_type: isWhiteboardProjector
                         ? FileResourceType.WhiteboardProjector
                         : isWhiteboardCourseware(fileName)
-                        ? FileResourceType.WhiteboardConvert
-                        : FileResourceType.NormalResources,
+                          ? FileResourceType.WhiteboardConvert
+                          : FileResourceType.NormalResources,
                 }),
             );
 
@@ -124,6 +131,7 @@ export class AlibabaCloudUploadFinish extends AbstractController<RequestType, Re
             await Promise.all(commands);
             await RedisService.del(RedisKey.cloudStorageFileInfo(userUUID, fileUUID));
         });
+        await releaseCloudStorageUpload(userUUID, fileUUID);
 
         return {
             status: Status.Success,

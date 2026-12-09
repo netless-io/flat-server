@@ -20,6 +20,7 @@ import { ControllerError } from "../../../../error/ControllerError";
 import { dataSource } from "../../../../thirdPartyService/TypeORMService";
 import { generateRoomUUID } from "../create/Utils";
 import { getClassroomResourceProfile } from "../../../../classroomResource/Registry";
+import { initialRTCChannelName } from "../../../../classroomResource/RTCChannel";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -247,6 +248,7 @@ export class UpdatePeriodic extends AbstractController<RequestType, ResponseType
                     room_status: RoomStatus.Idle,
                     room_uuid: willAddRoom[0].fake_room_uuid,
                     whiteboard_room_uuid: await whiteboardCreateRoom(region, profile),
+                    rtc_channel_name: initialRTCChannelName(willAddRoom[0].fake_room_uuid, profile),
                     classroom_resource_profile_key,
                     resource_binding_source: "periodic_inherited",
                     resource_bound_at: new Date(),

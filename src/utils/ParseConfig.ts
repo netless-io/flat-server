@@ -8,12 +8,30 @@ const configDirPath =
         ? path.join(__dirname, "..", "..", "config")
         : path.join(__dirname, "..", "config");
 
-const env = process.env.IS_TEST === "yes" ? "test" : process.env.NODE_ENV;
+type OpenFlatEnv = "local" | "dev" | "prod" | "test";
+
+const openFlatEnv = (): OpenFlatEnv => {
+    if (process.env.IS_TEST === "yes") {
+        return "test";
+    }
+    const value = process.env.OPENFLAT_ENV;
+    if (value !== "local" && value !== "dev" && value !== "prod") {
+        throw new Error(`OPENFLAT_ENV must be local, dev or prod; received ${String(value)}`);
+    }
+    return value;
+};
+
+const env = openFlatEnv();
 
 const configFileContent = (): string => {
-    const filenames = [`${env}.local.yaml`, `${env}.yaml`];
+    const filenames: Record<OpenFlatEnv, string[]> = {
+        local: ["local.yaml", "development.local.yaml"],
+        dev: ["dev.yaml", "development.yaml"],
+        prod: ["prod.local.yaml", "prod.yaml", "production.local.yaml", "production.yaml"],
+        test: ["test.local.yaml", "test.yaml"],
+    };
 
-    for (const filename of filenames) {
+    for (const filename of filenames[env]) {
         const fullPath = path.join(configDirPath, filename);
         if (fs.existsSync(fullPath)) {
             return fs.readFileSync(fullPath, "utf8");
@@ -50,6 +68,48 @@ if (!parsedConfig || typeof parsedConfig !== "object" || Array.isArray(parsedCon
     throw new Error("flat-server config must be a YAML object");
 }
 export const config = parsedConfig as Config;
+
+// Service URLs are deployment facts. Environment variables take precedence
+// over YAML so local/dev/prod images can be identical and only runtime config changes.
+if (process.env.BILLING_SERVER_BASE_URL?.trim()) {
+    config.classroom_resources.billing_base_url =
+        process.env.BILLING_SERVER_BASE_URL.trim().replace(/\/+$/, "");
+}
+if (process.env.BILLING_CLASSROOM_RESOURCES_INTERNAL_TOKEN?.trim()) {
+    config.classroom_resources.billing_internal_token =
+        process.env.BILLING_CLASSROOM_RESOURCES_INTERNAL_TOKEN.trim();
+}
+if (env !== "test") {
+    config.server.env = env;
+}
+
+const validateServiceBaseURL = (name: string, value: string): string => {
+    let parsed: URL;
+    try {
+        parsed = new URL(value);
+    } catch {
+        throw new Error(`${name} must be a complete http(s) origin`);
+    }
+    if (
+        (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+        parsed.pathname !== "/" ||
+        parsed.search ||
+        parsed.hash ||
+        parsed.username ||
+        parsed.password
+    ) {
+        throw new Error(`${name} must be an http(s) origin without path, query or credentials`);
+    }
+    if (env !== "local" && env !== "test" && parsed.protocol !== "https:") {
+        throw new Error(`${name} must use https outside local`);
+    }
+    return parsed.origin;
+};
+
+config.classroom_resources.billing_base_url = validateServiceBaseURL(
+    "BILLING_SERVER_BASE_URL",
+    config.classroom_resources.billing_base_url,
+);
 
 type Config = {
     server: {
@@ -210,7 +270,7 @@ type Config = {
             access_id: string;
             access_secret: string;
             vendor: number;
-            region: number;
+            region: number | string;
             bucket: string;
             folder: string;
             prefix: string;
@@ -247,24 +307,55 @@ type Config = {
         default_profile_key: string;
         billing_base_url: string;
         billing_internal_token: string;
+        provider_accounts?: Array<{
+            key: string;
+            revision: number;
+            display_name: string;
+            provider: "agora" | "openflat_rtc" | "netless" | "object_storage";
+            capabilities: Array<"media" | "messaging" | "whiteboard" | "recording" | "storage">;
+            credential_version: string;
+            credential_ref?: string;
+            public_config?: Record<string, string | number>;
+            credentials?: Record<string, unknown>;
+        }>;
         profiles: Array<{
             key: string;
             // Profile identity and version are explicit business fields. Do not
             // infer either one from the human-readable profile key.
             channel_code: string;
             config_version: number;
+            accounts?: {
+                media: string;
+                messaging: string;
+                whiteboard: string;
+                recording: string;
+                storage: string;
+            };
             rtc_provider: "agora" | "openflat_rtc";
             rtm_provider: "agora";
             // Media placement is independent from the Netless whiteboard
             // region. Never derive an SFU region from whiteboard.region.
             media_region: string;
-            agora: {
-                app_id: string;
-                certificate: string;
+            agora?: {
+                app_id?: string;
+                certificate?: string;
                 restful_id?: string;
                 restful_secret?: string;
+                // development.local.yaml can reference the existing legacy
+                // Agora object without copying credentials into a second block.
+                app?: { id: string; certificate: string };
+                restful?: { id: string; secret: string };
+                oss?: {
+                    vendor: number;
+                    region: number | string;
+                    bucket: string;
+                    access_id: string;
+                    access_secret: string;
+                    folder: string;
+                    prefix: string;
+                };
             };
-            whiteboard: {
+            whiteboard?: {
                 app_id: string;
                 access_key: string;
                 secret_access_key: string;
@@ -272,6 +363,9 @@ type Config = {
                 convert_region?: "cn-hz" | "us-sv" | "sg" | "in-mum" | "gb-lon";
             };
             recording_provider: "agora" | "openflat_rtc";
+            recording_storage_source?: "agora" | "profile";
+            recording_region?: number;
+            recording_vendor?: number;
             cloud_recording?: {
                 vendor: number;
                 region: number;
