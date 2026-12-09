@@ -38,6 +38,36 @@ npx ts-node --transpile-only scripts/migration/generate-current-schema.ts \
   > scripts/migration/2026-07-29_current-schema/schema.sql
 ```
 
+## Synthetic historical migration rehearsal
+
+With MySQL 8.0 binaries on PATH, run the command from the Flat Server repository.
+
+```bash
+python3 scripts/migration/rehearse-historical-room-slice.py
+```
+
+The command creates its own temporary MySQL database and connects only over
+its private Unix socket. It installs the current schema, loads synthetic
+records and runs the existing profile binding, room history and recording
+snapshot migrations twice. The assertions check historical window
+boundaries, a series template older than the window, participant relations,
+deleted-room tombstones and immutable recording references. The profile
+migration must reject a recording without a corresponding room. The sample
+uses an overlapping six-month UTC history window and represents a future
+appointment separately.
+
+For a real QA rehearsal, the operator needs an approved export with the old
+DDL and masked rows, an explicit time window and appointment rule, and the
+historical resource mapping. Record selection by business identifiers and
+dependency counts before import, then compare room, recurrence, user and
+recording facts after each pass. Confirm that both an authorized viewer and
+a viewer without a grant receive the intended result from Billing, and
+verify the historical media object with an approved QA reference. A Flat
+Server history marker preserves the history list entry. Billing separately
+enforces replay access and counts attendance. The synthetic rehearsal
+exercises Flat Server database migrations; live Billing, media objects and
+actual exports require an integrated QA environment.
+
 # 历史迁移说明
 
 全新空库直接使用上述最终 schema。旧数据演练先把经授权、脱敏的旧库结构和样本恢复到隔离目标，再按阶段执行显式绑定和完整性校验。按实际历史资源归属核对绑定。旧录制的原始频道仅从可核验的历史记录取得。
