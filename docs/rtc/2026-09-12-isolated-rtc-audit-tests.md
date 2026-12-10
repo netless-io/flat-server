@@ -1,5 +1,28 @@
 # Isolated RTC audit tests
 
+## 2026-12-10 Forced-upgrade resource preservation rehearsal
+
+Owner Codex integration. QA branch `codex/qa-flat-server-20261209`, test commit
+`3feb8f67569d2f0808228dab8b4830204774266f`. The historical-room fixture imports
+original room, periodic and whiteboard identifiers. It includes one series
+requiring the known legacy profile mapping and one with an existing binding.
+The original Agora recording channel and object reference remain on their record.
+
+On an isolated native MySQL 8.0 instance,
+`python3 scripts/migration/rehearse-historical-room-slice.py` passed 14
+assertions in two rounds, plus refusal to replace a pinned profile with the
+new default and refusal to migrate an orphan recording. After the attempted
+profile change, both historical binding chains still matched the originals.
+
+The approved cutover requires a forced app upgrade and a new sign-in session
+for every user. Keep stable user and room identities and original resource
+bindings. Verify the new stack rejects old signed login tickets and accepts
+the new ones in both auth services before cutover. Real accounts, real media
+objects, historical replay policy migration and QA deployment remain pending.
+This change only adds synthetic evidence. Reverting it affects the test
+fixture only. The old service, production configuration and formal main
+remain untouched. Next run the checks against an approved sanitized snapshot.
+
 Run `./node_modules/.bin/ava --config scripts/ava-rtc-audit.config.cjs` from flat-server.
 
 The dedicated AVA configuration preloads synthetic provider configuration before Registry is imported. It does not read local YAML or actual provider credentials. The fixtures contain two Agora revisions sharing an application and one OpenFlat profile, so migration tests exercise both same-application and cross-provider paths.
