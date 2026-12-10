@@ -14,17 +14,22 @@ DATABASE = "flat_history_qa"
 FIXTURE = """
 CREATE TEMPORARY TABLE qa_source_rooms (
     room_uuid VARCHAR(40) PRIMARY KEY, periodic_uuid VARCHAR(40) NOT NULL,
+    whiteboard_room_uuid VARCHAR(40) NOT NULL, bound_profile_key VARCHAR(64) NOT NULL,
     begin_time DATETIME(3) NOT NULL, end_time DATETIME(3) NOT NULL,
     room_status ENUM('Idle','Stopped') NOT NULL, is_delete TINYINT NOT NULL
 );
-INSERT INTO qa_source_rooms (room_uuid, periodic_uuid, begin_time, end_time, room_status, is_delete) VALUES
-    ('before-window', '', '2026-06-29 22:00:00', '2026-06-29 23:00:00', 'Stopped', 0),
-    ('ends-at-cutoff', '', '2026-06-29 23:00:00', '2026-06-30 00:00:00', 'Stopped', 0),
-    ('crosses-cutoff', '', '2026-06-29 23:55:00', '2026-06-30 00:05:00', 'Stopped', 0),
-    ('starts-at-cutoff', '', '2026-06-30 00:00:00', '2026-06-30 01:00:00', 'Stopped', 0),
-    ('periodic-instance', 'old-series', '2026-12-01 10:00:00', '2026-12-01 11:00:00', 'Stopped', 0),
-    ('deleted-in-window', '', '2026-12-02 10:00:00', '2026-12-02 11:00:00', 'Stopped', 1),
-    ('future-appointment', 'old-series', '2026-12-30 00:00:00', '2026-12-30 01:00:00', 'Idle', 0);
+INSERT INTO qa_source_rooms (room_uuid, periodic_uuid, whiteboard_room_uuid, bound_profile_key,
+    begin_time, end_time, room_status, is_delete)
+VALUES
+    ('before-window', '', 'board-before', '', '2026-06-29 22:00:00', '2026-06-29 23:00:00', 'Stopped', 0),
+    ('ends-at-cutoff', '', 'board-ends', '', '2026-06-29 23:00:00', '2026-06-30 00:00:00', 'Stopped', 0),
+    ('crosses-cutoff', '', 'board-crosses', '', '2026-06-29 23:55:00', '2026-06-30 00:05:00', 'Stopped', 0),
+    ('starts-at-cutoff', '', 'board-starts', '', '2026-06-30 00:00:00', '2026-06-30 01:00:00', 'Stopped', 0),
+    ('periodic-instance', 'old-series', 'original-board-a', '', '2026-12-01 10:00:00', '2026-12-01 11:00:00', 'Stopped', 0),
+    ('prebound-instance', 'prebound-series', 'original-board-b', 'fixture-existing-profile',
+     '2026-12-01 12:00:00', '2026-12-01 13:00:00', 'Stopped', 0),
+    ('deleted-in-window', '', 'board-deleted', '', '2026-12-02 10:00:00', '2026-12-02 11:00:00', 'Stopped', 1),
+    ('future-appointment', 'old-series', 'board-future', '', '2026-12-30 00:00:00', '2026-12-30 01:00:00', 'Idle', 0);
 
 INSERT INTO users (version, user_uuid, user_name, user_password, avatar_url, is_delete) VALUES
     (1, 'teacher', 'Fixture teacher', '', '', 0),
@@ -41,9 +46,10 @@ INSERT INTO rooms
      end_time, region, whiteboard_room_uuid, rtc_channel_name, classroom_resource_profile_key,
      resource_binding_source, resource_bound_at, is_delete, has_record)
 SELECT 1, room_uuid, periodic_uuid, 'teacher', room_uuid, 'OneToOne', room_status, begin_time,
-    end_time, 'cn-hz', CONCAT('board-', room_uuid),
+    end_time, 'cn-hz', whiteboard_room_uuid,
     IF(room_uuid = 'periodic-instance', 'current-fixture-channel', room_uuid),
-    '', 'migration_backfill', begin_time, is_delete, room_uuid = 'periodic-instance'
+    bound_profile_key, IF(bound_profile_key = '', 'migration_backfill', 'periodic_inherited'),
+    begin_time, is_delete, room_uuid = 'periodic-instance'
 FROM qa_source_rooms
 WHERE room_status = 'Stopped' AND end_time > @cutoff AND begin_time < @as_of;
 
@@ -51,13 +57,18 @@ INSERT INTO room_periodic_configs
     (created_at, version, periodic_uuid, owner_uuid, title, room_origin_begin_time,
      room_origin_end_time, weeks, rate, end_time, room_type, periodic_status, region,
      classroom_resource_profile_key, resource_binding_source, resource_bound_at)
-SELECT '2026-04-01', 1, 'old-series', 'teacher', 'Fixture series', '2026-04-01 10:00:00',
+SELECT '2026-04-01', 1, source.periodic_uuid, 'teacher', 'Fixture series', '2026-04-01 10:00:00',
     '2026-04-01 11:00:00', '1', 1, '2027-02-01', 'OneToOne', 'Started', 'cn-hz',
-    '', 'migration_backfill', '2026-04-01'
-WHERE EXISTS (SELECT 1 FROM rooms WHERE periodic_uuid = 'old-series');
+    source.bound_profile_key, IF(source.bound_profile_key = '', 'migration_backfill', 'user_assignment'),
+    '2026-04-01'
+FROM (
+    SELECT 'old-series' AS periodic_uuid, '' AS bound_profile_key
+    UNION ALL SELECT 'prebound-series', 'fixture-existing-profile'
+) AS source
+WHERE EXISTS (SELECT 1 FROM rooms WHERE rooms.periodic_uuid = source.periodic_uuid);
 INSERT INTO room_periodic (version, periodic_uuid, fake_room_uuid, begin_time, end_time, room_status)
 SELECT 1, periodic_uuid, room_uuid, begin_time, end_time, room_status
-FROM rooms WHERE periodic_uuid = 'old-series';
+FROM rooms WHERE periodic_uuid <> '';
 INSERT INTO room_periodic_users (version, periodic_uuid, user_uuid)
 SELECT 1, periodic_uuid, 'member' FROM room_periodic_configs;
 
@@ -74,10 +85,23 @@ SELECT 1, room_uuid, begin_time, end_time, 'fixture-sid', 'original-fixture-chan
 FROM rooms WHERE room_uuid = 'periodic-instance';
 """
 
+PERIODIC_BINDINGS = """
+    SELECT GROUP_CONCAT(CONCAT_WS(':', r.room_uuid, p.fake_room_uuid, c.periodic_uuid,
+        r.whiteboard_room_uuid, r.classroom_resource_profile_key, c.classroom_resource_profile_key)
+        ORDER BY r.room_uuid SEPARATOR ',')
+    FROM rooms r
+    JOIN room_periodic p ON p.fake_room_uuid = r.room_uuid AND p.periodic_uuid = r.periodic_uuid
+    JOIN room_periodic_configs c ON c.periodic_uuid = p.periodic_uuid
+"""
+EXPECTED_PERIODIC_BINDINGS = (
+    "periodic-instance:periodic-instance:old-series:original-board-a:fixture-legacy-profile:fixture-legacy-profile,"
+    "prebound-instance:prebound-instance:prebound-series:original-board-b:fixture-existing-profile:fixture-existing-profile"
+)
+
 EXPECTED = (
     ("half-open history keeps the boundary and overlapping room", """
         SELECT GROUP_CONCAT(room_uuid ORDER BY room_uuid SEPARATOR ',') FROM rooms
-    """, "crosses-cutoff,deleted-in-window,periodic-instance,starts-at-cutoff"),
+    """, "crosses-cutoff,deleted-in-window,periodic-instance,prebound-instance,starts-at-cutoff"),
     ("live room and cutoff policy remain outside the fixture history selection", """
         SELECT COUNT(*) FROM rooms
         WHERE room_uuid IN ('before-window', 'ends-at-cutoff', 'future-appointment')
@@ -112,6 +136,8 @@ EXPECTED = (
     ("the deleted classroom remains a tombstone", """
         SELECT is_delete FROM rooms WHERE room_uuid = 'deleted-in-window'
     """, "1"),
+    ("room, periodic and whiteboard IDs keep both historical profile bindings",
+     PERIODIC_BINDINGS, EXPECTED_PERIODIC_BINDINGS),
 )
 
 
@@ -179,20 +205,35 @@ def run():
                             raise AssertionError(f"{scenario}: expected {expected!r}, got {actual!r}")
                         print(f"PASS run {attempt}: {scenario}")
 
+                profile_path, profile_prefix = scripts[0]
+                profile_migration = (MIGRATIONS / profile_path).read_text()
+
+                def expect_profile_migration_failure(prefix, failure):
+                    try:
+                        execute(prefix + profile_migration)
+                    except RuntimeError as error:
+                        if "Column 'assertion_passed' cannot be null" not in str(error):
+                            raise
+                    else:
+                        raise AssertionError(failure)
+
+                expect_profile_migration_failure(
+                    "SET @legacy_classroom_resource_profile_key = 'fixture-new-default';\n",
+                    "A new default profile must never overwrite the pinned historical profile.",
+                )
+                if execute(PERIODIC_BINDINGS) != EXPECTED_PERIODIC_BINDINGS:
+                    raise AssertionError("The rejected profile migration changed historical bindings.")
+                print("PASS new default cannot replace the pinned profile")
+
                 execute("""
                     INSERT INTO room_records
                         (version, room_uuid, begin_time, end_time, classroom_resource_profile_key)
                     VALUES (1, 'missing-room', '2026-12-01 10:00:00',
                             '2026-12-01 11:00:00', 'fixture-legacy-profile');
                 """)
-                profile_path, profile_prefix = scripts[0]
-                try:
-                    execute(profile_prefix + (MIGRATIONS / profile_path).read_text())
-                except RuntimeError as error:
-                    if "Column 'assertion_passed' cannot be null" not in str(error):
-                        raise
-                else:
-                    raise AssertionError("An imported recording without a room must block migration.")
+                expect_profile_migration_failure(
+                    profile_prefix, "An imported recording without a room must block migration."
+                )
                 print("PASS orphan recording rejected by the profile migration")
             finally:
                 if process.poll() is None:
