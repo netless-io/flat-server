@@ -35,6 +35,8 @@ import {
     reserveCloudStorageUpload,
 } from "../../../classroomResource/CloudStorageQuotaReservation";
 
+const UPLOAD_RESERVATION_TTL_SECONDS = 60 * 20;
+
 export class CloudStorageUploadService {
     private readonly logger = createLoggerService<"CloudStorageUpload">({
         serviceName: "CloudStorageUpload",
@@ -91,6 +93,7 @@ export class CloudStorageUploadService {
             entitlement.cloudStorageQuotaBytes,
         );
         try {
+            const ossFilePath = CloudStorageUploadService.generateOSSFilePath(fileName, fileUUID);
             await RedisService.hmset(
                 RedisKey.cloudStorageFileInfo(this.userUUID, fileUUID),
                 {
@@ -99,11 +102,11 @@ export class CloudStorageUploadService {
                     targetDirectoryPath,
                     fileResourceType,
                     quotaBytes: String(entitlement.cloudStorageQuotaBytes),
+                    ossFilePath,
                 },
-                60 * 20,
+                UPLOAD_RESERVATION_TTL_SECONDS,
             );
 
-            const ossFilePath = CloudStorageUploadService.generateOSSFilePath(fileName, fileUUID);
             const { policy, signature } = this.oss.policyTemplate(fileName, ossFilePath, fileSize);
 
             return {
@@ -123,8 +126,14 @@ export class CloudStorageUploadService {
     public async finish(config: CloudStorageUploadFinishConfig): Promise<void> {
         const { fileUUID } = config;
 
-        const { fileName, fileSize, targetDirectoryPath, fileResourceType, quotaBytes } =
-            await this.getFileInfoByRedis(fileUUID);
+        const {
+            fileName,
+            fileSize,
+            targetDirectoryPath,
+            fileResourceType,
+            quotaBytes,
+            ossFilePath: issuedOSSFilePath,
+        } = await this.getFileInfoByRedis(fileUUID);
 
         await new CloudStorageDirectoryService(
             this.ids,
@@ -132,8 +141,11 @@ export class CloudStorageUploadService {
             this.userUUID,
         ).assertExists(targetDirectoryPath);
 
-        const ossFilePath = CloudStorageUploadService.generateOSSFilePath(fileName, fileUUID);
-        await this.oss.assertExists(ossFilePath);
+        const ossFilePath = await this.assertUploadedFileExists(
+            fileName,
+            fileUUID,
+            issuedOSSFilePath,
+        );
 
         const effectiveQuotaBytes =
             quotaBytes ?? (await this.loadEntitlements(this.userUUID)).cloudStorageQuotaBytes;
@@ -263,18 +275,65 @@ export class CloudStorageUploadService {
         await releaseCloudStorageUpload(this.userUUID, fileUUID);
     }
 
-    public static generateOSSFilePath = (fileName: string, fileUUID: string): string => {
-        const datePath = format("yyyy-MM/dd")(Date.now());
+    public static generateOSSFilePath = (
+        fileName: string,
+        fileUUID: string,
+        timestamp = Date.now(),
+    ): string => {
+        const datePath = format("yyyy-MM/dd")(timestamp);
         // e.g: PREFIX/2021-10/19/UUID/UUID.txt
         return `${CloudStorage.prefixPath}/${datePath}/${fileUUID}/${fileUUID}${path.extname(
             fileName,
         )}`;
     };
 
+    private async assertUploadedFileExists(
+        fileName: string,
+        fileUUID: string,
+        issuedOSSFilePath?: string,
+    ): Promise<string> {
+        const now = Date.now();
+        const ossFilePath =
+            issuedOSSFilePath ??
+            CloudStorageUploadService.generateOSSFilePath(fileName, fileUUID, now);
+        try {
+            await this.oss.assertExists(ossFilePath);
+            return ossFilePath;
+        } catch (error) {
+            if (
+                issuedOSSFilePath !== undefined ||
+                !(error instanceof FError) ||
+                error.errorCode !== ErrorCode.FileNotFound
+            ) {
+                throw error;
+            }
+
+            // Old reservations omitted the signed key. A live one can span at most
+            // the two date prefixes covered by its original TTL.
+            const earliestOSSFilePath = CloudStorageUploadService.generateOSSFilePath(
+                fileName,
+                fileUUID,
+                now - UPLOAD_RESERVATION_TTL_SECONDS * 1000,
+            );
+            if (earliestOSSFilePath === ossFilePath) {
+                throw error;
+            }
+            await this.oss.assertExists(earliestOSSFilePath);
+            return earliestOSSFilePath;
+        }
+    }
+
     public async getFileInfoByRedis(fileUUID: string): Promise<GetFileInfoByRedisReturn> {
         const fileInfo = await RedisService.hmget(
             RedisKey.cloudStorageFileInfo(this.userUUID, fileUUID),
-            ["fileName", "fileSize", "targetDirectoryPath", "fileResourceType", "quotaBytes"],
+            [
+                "fileName",
+                "fileSize",
+                "targetDirectoryPath",
+                "fileResourceType",
+                "quotaBytes",
+                "ossFilePath",
+            ],
         );
 
         const fileName = fileInfo[0];
@@ -282,6 +341,7 @@ export class CloudStorageUploadService {
         const targetDirectoryPath = fileInfo[2];
         const fileResourceType = fileInfo[3] as FileResourceType | null;
         const quotaBytes = fileInfo[4] == null ? undefined : Number(fileInfo[4]);
+        const ossFilePath = fileInfo[5];
 
         if (!fileName || Number.isNaN(fileSize) || !targetDirectoryPath || !fileResourceType) {
             this.logger.info("not found file in redis", {
@@ -301,6 +361,7 @@ export class CloudStorageUploadService {
             targetDirectoryPath,
             fileResourceType,
             ...(Number.isSafeInteger(quotaBytes) && quotaBytes! >= 0 ? { quotaBytes } : {}),
+            ...(ossFilePath == null ? {} : { ossFilePath }),
         };
     }
 

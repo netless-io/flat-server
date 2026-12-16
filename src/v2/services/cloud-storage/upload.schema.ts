@@ -19,6 +19,7 @@ export const GetFileInfoByRedisReturnSchema = Type.Object({
     fileName: Type.String(),
     fileSize: Type.Integer(),
     targetDirectoryPath: Type.String(),
+    ossFilePath: Type.Optional(Type.String()),
     fileResourceType: Type.String({
         enum: [
             FileResourceType.NormalResources,
