@@ -1,7 +1,7 @@
 import test, { ExecutionContext } from "ava";
 import axios from "axios";
 import fastify from "fastify";
-import { restore, stub } from "sinon";
+import { restore, stub, useFakeTimers } from "sinon";
 import { EntitySubscriberInterface } from "typeorm";
 import { v4 } from "uuid";
 import { ErrorCode } from "../../../../../ErrorCode";
@@ -15,9 +15,12 @@ import { dataSource } from "../../../../../thirdPartyService/TypeORMService";
 import { RedisKey } from "../../../../../utils/Redis";
 import { HelperAPI } from "../../../../__tests__/helpers/api";
 import { initializeDataSource } from "../../../../__tests__/helpers/db/test-hooks";
+import { ids } from "../../../../__tests__/helpers/fastify/ids";
 import { HelperJWT } from "../../../../__tests__/helpers/jwt/create-jwt";
 import * as serviceLocator from "../../../../service-locator";
 import { CloudStorageUploadService } from "../../../../services/cloud-storage/upload";
+import { CloudStorageUploadStartReturn } from "../../../../services/cloud-storage/upload.type";
+import { AliOSSService } from "../../../../services/oss/ali-oss";
 import { cloudStorageList } from "../../list";
 import { cloudStorageRouters } from "../../routes";
 import { cloudStorageUploadFinish } from "../finish";
@@ -39,6 +42,7 @@ let apiURL: string;
 const storage = fastify();
 const http = axios.create({ proxy: false, timeout: 5000 });
 const objects = new Map<string, string>();
+const checkedObjectPaths: string[] = [];
 let beforeObjectCheck: (() => Promise<void>) | undefined;
 
 test.before(async () => {
@@ -46,7 +50,10 @@ test.before(async () => {
         objects.set(req.url, String(req.body));
         return reply.code(204).send();
     });
-    storage.head("/*", (req, reply) => reply.code(objects.has(req.url) ? 200 : 404).send());
+    storage.head("/*", (req, reply) => {
+        checkedObjectPaths.push(req.url);
+        return reply.code(objects.has(req.url) ? 200 : 404).send();
+    });
     const storageURL = await storage.listen({ host: "127.0.0.1", port: 0 });
 
     stub(serviceLocator, "useOnceService").returns({
@@ -60,8 +67,9 @@ test.before(async () => {
         return response.status === 200;
     };
     const locateService = serviceLocator.useOnceService as ReturnType<typeof stub>;
+    const signer = new AliOSSService(ids());
     locateService.withArgs("oss").returns({
-        policyTemplate: () => ({ policy: "test-policy", signature: "test-signature" }),
+        policyTemplate: signer.policyTemplate.bind(signer),
         domain: storageURL,
         exists,
         assertExists: async (key: string) => {
@@ -96,13 +104,23 @@ async function upload(t: ExecutionContext) {
         targetDirectoryPath: "/",
     });
     t.is(response.json().status, Status.Success);
-    const { fileUUID, ossDomain, ossFilePath } = response.json().data;
+    const { fileUUID, ossDomain, ossFilePath, policy } = response.json()
+        .data as CloudStorageUploadStartReturn;
+    const signedPolicy = JSON.parse(Buffer.from(policy, "base64").toString()) as {
+        expiration: string;
+        conditions: unknown[];
+    };
+    t.true(new Date(signedPolicy.expiration).getTime() > Date.now());
+    t.deepEqual(
+        signedPolicy.conditions.find(rule => Array.isArray(rule) && rule[1] === "$key"),
+        ["eq", "$key", ossFilePath],
+    );
     const stored = await http.put(`${ossDomain}/${ossFilePath}`, fileContent, {
         headers: { "content-type": "text/plain" },
     });
     t.is(stored.status, 204);
     t.is(objects.get(`/${ossFilePath}`), fileContent);
-    return { userUUID, fileUUID: fileUUID as string };
+    return { userUUID, fileUUID, ossURL: `${ossDomain}/${ossFilePath}`, ossFilePath };
 }
 
 type Upload = Awaited<ReturnType<typeof upload>>;
@@ -125,6 +143,8 @@ async function expectUploadState(t: ExecutionContext, upload: Upload, committed:
     const owners = dataSource.getRepository(CloudStorageUserFilesModel);
     const configs = dataSource.getRepository(CloudStorageConfigsModel);
     t.is(await files.countBy({ file_uuid: fileUUID }), committed ? 1 : 0);
+    const file = await files.findOneBy({ file_uuid: fileUUID });
+    t.is(file?.file_url, committed ? upload.ossURL : undefined);
     t.is(await owners.countBy({ file_uuid: fileUUID, user_uuid: userUUID }), committed ? 1 : 0);
     const config = await configs.findOneBy({ user_uuid: userUUID });
     t.is(config?.total_usage, committed ? String(fileSize) : undefined);
@@ -144,8 +164,7 @@ test.serial("normal upload confirms and appears exactly once", async t => {
     await expectUploadState(t, entry, true);
 });
 
-test.serial("the same account can retry after the successful response is dropped", async t => {
-    const entry = await upload(t);
+async function expectRetryAfterDroppedResponse(t: ExecutionContext, entry: Upload) {
     const proxy = fastify();
     let upstreamStatus: Status | undefined;
     proxy.post(route.finish, async (req, reply) => {
@@ -182,7 +201,30 @@ test.serial("the same account can retry after the successful response is dropped
     } finally {
         await proxy.close();
     }
+}
+
+test.serial("the same account can retry after the successful response is dropped", async t => {
+    await expectRetryAfterDroppedResponse(t, await upload(t));
 });
+
+test.serial(
+    "across midnight a dropped confirm response can be retried for the signed key",
+    async t => {
+        const clock = useFakeTimers({ now: new Date(2026, 11, 15, 23, 58), toFake: ["Date"] });
+        try {
+            const entry = await upload(t);
+            t.true(entry.ossFilePath.includes("/2026-12/15/"));
+
+            clock.setSystemTime(new Date(2026, 11, 16, 0, 1));
+            const firstCheck = checkedObjectPaths.length;
+            await expectRetryAfterDroppedResponse(t, entry);
+
+            t.deepEqual(checkedObjectPaths.slice(firstCheck), [`/${entry.ossFilePath}`]);
+        } finally {
+            clock.restore();
+        }
+    },
+);
 
 test.serial("a failed MySQL commit keeps the ticket and reservation for retry", async t => {
     const entry = await upload(t);
