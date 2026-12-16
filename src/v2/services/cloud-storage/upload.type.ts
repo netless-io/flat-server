@@ -35,6 +35,7 @@ export interface GetFileInfoByRedisReturn {
     targetDirectoryPath: string;
     fileResourceType: FileResourceType;
     quotaBytes?: number;
+    ossFilePath?: string;
 }
 
 export interface TempPhotoUploadStartConfig {
