@@ -29,5 +29,9 @@ export const cloudStorageUploadFinish = async (
         fileUUID: req.body.fileUUID,
     });
 
+    // The default onSend hook commits later. Preserve the Redis ticket until commit succeeds.
+    await req.queryRunner.commitTransaction();
+    await cloudStorageUploadSVC.cleanupFinishedUpload(req.body.fileUUID);
+
     return successJSON({});
 };

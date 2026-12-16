@@ -394,10 +394,11 @@ test.serial(`${namespace} - finish`, async ava => {
         ava.is(directory_path, targetDirectoryPath);
     }
 
-    const redisValue = await RedisService.get(RedisKey.cloudStorageFileInfo(userUUID, fileUUID));
-    ava.is(redisValue, null);
+    const redisKey = RedisKey.cloudStorageFileInfo(userUUID, fileUUID);
+    ava.is(await RedisService.client.exists(redisKey), 1);
 
     await releaseRunner();
+    await RedisService.del(redisKey);
 });
 
 test.serial(`${namespace} - start use projector`, async ava => {

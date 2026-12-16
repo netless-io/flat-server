@@ -1,5 +1,5 @@
-import { createLoggerService } from "../../../logger";
-import { EntityManager } from "typeorm";
+import { createLoggerService, parseError } from "../../../logger";
+import { EntityManager, QueryFailedError } from "typeorm";
 import {
     CloudStorageUploadFinishConfig,
     CloudStorageUploadStartConfig,
@@ -26,6 +26,8 @@ import {
     whiteboardResourceType,
 } from "../../../model/cloudStorage/Constants";
 import { FilePayload } from "../../../model/cloudStorage/Types";
+import { CloudStorageFilesModel } from "../../../model/cloudStorage/CloudStorageFiles";
+import { CloudStorageUserFilesModel } from "../../../model/cloudStorage/CloudStorageUserFiles";
 import { CloudStorageDirectoryService } from "./directory";
 import { CloudStorageFileService } from "./file";
 import { getUserEntitlements } from "../../../classroomResource/BillingEntitlementClient";
@@ -123,8 +125,25 @@ export class CloudStorageUploadService {
     public async finish(config: CloudStorageUploadFinishConfig): Promise<void> {
         const { fileUUID } = config;
 
-        const { fileName, fileSize, targetDirectoryPath, fileResourceType, quotaBytes } =
-            await this.getFileInfoByRedis(fileUUID);
+        if (await this.isUploadConfirmed(fileUUID)) {
+            return;
+        }
+
+        let fileInfo: GetFileInfoByRedisReturn;
+        try {
+            fileInfo = await this.getFileInfoByRedis(fileUUID);
+        } catch (error) {
+            // Another confirmation may have committed and removed the ticket after our first read.
+            if (
+                error instanceof FError &&
+                error.errorCode === ErrorCode.FileNotFound &&
+                (await this.isUploadConfirmed(fileUUID, true))
+            ) {
+                return;
+            }
+            throw error;
+        }
+        const { fileName, fileSize, targetDirectoryPath, fileResourceType, quotaBytes } = fileInfo;
 
         await new CloudStorageDirectoryService(
             this.ids,
@@ -139,7 +158,7 @@ export class CloudStorageUploadService {
             quotaBytes ?? (await this.loadEntitlements(this.userUUID)).cloudStorageQuotaBytes;
         await this.getTotalUsageByUpdated(fileSize, effectiveQuotaBytes);
 
-        await this.insertFile({
+        const inserted = await this.insertFile({
             fileName,
             fileSize,
             fileURL: `${this.oss.domain}/${ossFilePath}`,
@@ -147,30 +166,77 @@ export class CloudStorageUploadService {
             directoryPath: targetDirectoryPath,
             fileResourceType,
         });
+        if (!inserted) {
+            return;
+        }
+
         // The files table is authoritative. The config row remains a compatibility
         // mirror only, so concurrent finishes cannot permanently under-count usage.
         await this.updateTotalUsage(await this.getCurrentTotalUsage());
-
-        await RedisService.del(RedisKey.cloudStorageFileInfo(this.userUUID, fileUUID));
-        await this.releaseUploadReservation(fileUUID);
     }
 
-    public async insertFile(fileInfo: InsertFileInfo): Promise<[void, void]> {
-        return await Promise.all([
-            cloudStorageFilesDAO.insert(this.DBTransaction, {
-                file_name: fileInfo.fileName,
-                file_size: fileInfo.fileSize,
-                file_url: fileInfo.fileURL,
-                file_uuid: fileInfo.fileUUID,
-                directory_path: fileInfo.directoryPath,
-                resource_type: fileInfo.fileResourceType,
-                payload: CloudStorageUploadService.generateFilePayload(fileInfo.fileResourceType),
-            }),
-            cloudStorageUserFilesDAO.insert(this.DBTransaction, {
-                user_uuid: this.userUUID,
-                file_uuid: fileInfo.fileUUID,
-            }),
-        ]);
+    public async cleanupFinishedUpload(fileUUID: string): Promise<void> {
+        try {
+            await Promise.all([
+                RedisService.del(RedisKey.cloudStorageFileInfo(this.userUUID, fileUUID)),
+                this.releaseUploadReservation(fileUUID),
+            ]);
+        } catch (error) {
+            // A retry can clear any remaining keys after finding the committed file.
+            this.logger.warn("committed cloud storage upload cleanup failed", parseError(error));
+        }
+    }
+
+    private async isUploadConfirmed(fileUUID: string, currentRead = false): Promise<boolean> {
+        const query = this.DBTransaction.createQueryBuilder(CloudStorageFilesModel, "f")
+            .select("f.id")
+            .innerJoin(CloudStorageUserFilesModel, "uf", "uf.file_uuid = f.file_uuid")
+            .where("f.file_uuid = :fileUUID", { fileUUID })
+            .andWhere("uf.user_uuid = :userUUID", { userUUID: this.userUUID })
+            .andWhere("f.is_delete = false AND uf.is_delete = false")
+            .andWhere("f.resource_type != :directory", { directory: FileResourceType.Directory });
+
+        if (currentRead) {
+            // A locking read sees the winner even under MySQL's repeatable-read snapshot.
+            query.setLock("pessimistic_read");
+        }
+        return !!(await query.getRawOne());
+    }
+
+    public async insertFile(fileInfo: InsertFileInfo): Promise<boolean> {
+        try {
+            await cloudStorageFilesDAO.insert(
+                this.DBTransaction,
+                {
+                    file_name: fileInfo.fileName,
+                    file_size: fileInfo.fileSize,
+                    file_url: fileInfo.fileURL,
+                    file_uuid: fileInfo.fileUUID,
+                    directory_path: fileInfo.directoryPath,
+                    resource_type: fileInfo.fileResourceType,
+                    payload: CloudStorageUploadService.generateFilePayload(
+                        fileInfo.fileResourceType,
+                    ),
+                },
+                { orIgnore: false },
+            );
+        } catch (error) {
+            if (
+                error instanceof QueryFailedError &&
+                error.driverError.code === "ER_DUP_ENTRY" &&
+                (await this.isUploadConfirmed(fileInfo.fileUUID, true))
+            ) {
+                return false;
+            }
+            throw error;
+        }
+
+        await cloudStorageUserFilesDAO.insert(
+            this.DBTransaction,
+            { user_uuid: this.userUUID, file_uuid: fileInfo.fileUUID },
+            { orIgnore: false },
+        );
+        return true;
     }
 
     public async updateTotalUsage(totalUsage: number): Promise<void> {
@@ -182,6 +248,7 @@ export class CloudStorageUploadService {
             },
             {
                 orUpdate: ["total_usage"],
+                orIgnore: false,
             },
         );
     }
