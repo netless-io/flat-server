@@ -5,6 +5,7 @@ import RedisService from "../../../../thirdPartyService/RedisService";
 import { FastifySchema, Response, ResponseError } from "../../../../types/Server";
 import { AbstractController } from "../../../../abstract/controller";
 import { Controller } from "../../../../decorator/Controller";
+import { cancelCloudStorageUploads } from "../../../../classroomResource/CloudStorageQuotaReservation";
 
 @Controller<RequestType, ResponseType>({
     method: "post",
@@ -30,23 +31,14 @@ export class UploadCancel extends AbstractController<RequestType, ResponseType> 
     };
 
     public async execute(): Promise<Response<ResponseType>> {
-        const { fileUUIDs } = this.body;
         const userUUID = this.userUUID;
-
-        if (typeof fileUUIDs === "undefined" || fileUUIDs.length === 0) {
-            const uploadingFiles = await RedisService.scan(
-                RedisKey.cloudStorageFileInfo(userUUID, "*"),
-                CloudStorage.concurrent + 1,
-            );
-
-            if (uploadingFiles.length > 0) {
-                await RedisService.del(uploadingFiles);
-            }
-        } else {
-            await RedisService.del(
-                fileUUIDs.map(fileUUID => RedisKey.cloudStorageFileInfo(userUUID, fileUUID)),
-            );
-        }
+        const prefix = RedisKey.cloudStorageFileInfo(userUUID, "");
+        const fileUUIDs = this.body.fileUUIDs?.length
+            ? this.body.fileUUIDs
+            : (await RedisService.scan(prefix + "*", CloudStorage.concurrent + 1)).map(key =>
+                  key.slice(prefix.length),
+              );
+        await cancelCloudStorageUploads(userUUID, fileUUIDs);
 
         return {
             status: Status.Success,

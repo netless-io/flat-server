@@ -37,3 +37,21 @@ export async function reserveCloudStorageUpload(
 export async function releaseCloudStorageUpload(userUUID: string, fileUUID: string): Promise<void> {
     await RedisService.client.hdel(RedisKey.cloudStorageUploadReservations(userUUID), fileUUID);
 }
+
+export async function cancelCloudStorageUploads(
+    userUUID: string,
+    fileUUIDs: string[],
+): Promise<void> {
+    if (fileUUIDs.length === 0) return;
+
+    const ticketKeys = fileUUIDs.map(fileUUID => RedisKey.cloudStorageFileInfo(userUUID, fileUUID));
+    const results = await RedisService.client
+        .multi()
+        .del(...ticketKeys)
+        .hdel(RedisKey.cloudStorageUploadReservations(userUUID), ...fileUUIDs)
+        .exec();
+    if (results === null) throw new Error("Upload cancellation transaction did not execute");
+    for (const [error] of results) {
+        if (error) throw error;
+    }
+}
