@@ -81,8 +81,12 @@ Preserve both the series membership and original per-occurrence membership
 including removal flags. The series-detail endpoint and the periodic tab
 query different tables. Validate the list before rejoining, since a join can
 create a missing member row. Do not grant membership from the template alone.
-The history tab returns stopped rooms. Use a still-open room from the
-upcoming list or its original invitation to verify live re-entry.
+After signing back in, enter a still-open room from the list or its
+original invitation and compare the canonical UUID with the source room.
+The history tab returns stopped rooms. Verify their original whiteboard
+and recording references through replay. A stopped room must reject a live
+join, and an open room must not be returned as a completed recording.
+The synthetic manifest check does not establish that old media is playable.
 
 For a real QA rehearsal, the operator needs an approved export with the old
 DDL and masked rows, a snapshot instant and source timestamp convention, and the

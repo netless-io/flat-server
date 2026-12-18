@@ -20,6 +20,20 @@ Object.assign(settings, {
     MySQL: { user: "root", db: "qa_restored", host: "127.0.0.1", port: 1 },
     Redis: { host: "127.0.0.1", port: 1 },
 });
+// The rehearsal uses a synthetic recording origin. Only check the returned
+// playlist reference, never fetch third-party media.
+const fixture = settings.ClassroomResources.profiles[0];
+settings.ClassroomResources.profiles.push({
+    ...fixture,
+    key: "fixture-legacy-profile",
+    channel_code: "fixture-legacy",
+    recording_storage_source: "profile",
+    cloud_recording: {
+        ...fixture.agora.oss,
+        bucket: "fixture-bucket",
+        folder: "fixtures/original",
+    },
+});
 const Redis = require("ioredis");
 const originalLoad = Module._load;
 const logger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -51,6 +65,7 @@ const redis = require("../../src/thirdPartyService/RedisService").default;
 const { RedisKey } = require("../../src/utils/Redis");
 const { List } = require("../../src/v1/controller/room/list");
 const { PeriodicInfo } = require("../../src/v1/controller/room/info/Periodic");
+const { RecordInfo } = require("../../src/v1/controller/room/record/Info");
 const { JoinRoom } = require("../../src/v1/controller/room/join");
 const { ErrorCode } = require("../../src/ErrorCode");
 const { loginEmail } = require("../../src/v2/controllers/login/email");
@@ -185,6 +200,11 @@ async function run() {
     assert.deepEqual(await redis.client.mget(...mapping), [room, code]);
     const restored = (await list(after[0], "all")).find(item => item.roomUUID === room);
     assert.equal(restored.inviteCode, code);
+    const fromList = await invoke(JoinRoom, { uuid: restored.roomUUID });
+    assert.equal(fromList.status, 0);
+    assert.equal(fromList.data.roomUUID, previousRoom.room_uuid);
+    const notEnded = await invoke(RecordInfo, { roomUUID: restored.roomUUID });
+    assert.equal(notEnded.code, ErrorCode.RoomNotIsEnded);
     const response = await join();
     assert.equal(response.status, 0);
     assert.equal(response.data.rtcChannelName, previousRoom.rtc_channel_name);
@@ -199,6 +219,19 @@ async function run() {
     assert.deepEqual(
         history.map(item => item.roomUUID),
         ["periodic-instance"],
+    );
+    const replay = await invoke(RecordInfo, { roomUUID: history[0].roomUUID });
+    assert.equal(replay.status, 0);
+    assert.equal(replay.data.whiteboardRoomUUID, "original-board-a");
+    assert.deepEqual(replay.data.recordingErrors, []);
+    assert.deepEqual(
+        replay.data.recordInfo.map(item => item.videoURL),
+        [
+            "https://recordings.example.test/fixtures/original/periodicinstance/fixture-sid_original-fixture-channel.m3u8",
+        ],
+    );
+    console.log(
+        "PASS open room resolves by list and invite; history resolves original whiteboard and replay manifest",
     );
     const prior = (await list("teacher", "history")).find(r => r.roomUUID === "starts-at-cutoff");
     assert(prior);
