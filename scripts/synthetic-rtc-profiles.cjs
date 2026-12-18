@@ -61,3 +61,5 @@ Module._load = function (request, parent, isMain) {
     if (/\/constants\/Config(?:\.ts)?$/.test(request)) return config;
     return originalLoad.call(this, request, parent, isMain);
 };
+
+module.exports = config;

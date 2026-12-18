@@ -1,5 +1,6 @@
 """Exercise the historical room migrations on a new, socket-only MySQL 8.0 instance."""
 
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -77,10 +78,19 @@ FROM rooms WHERE periodic_uuid <> '';
 INSERT INTO room_periodic_users (version, periodic_uuid, user_uuid)
 SELECT 1, periodic_uuid, 'member' FROM room_periodic_configs;
 
-INSERT INTO room_users (version, room_uuid, user_uuid, rtc_uid, is_delete) VALUES
+-- Keep occurrence membership as a separate source fact. Membership in the
+-- parent series alone must not give access to every occurrence.
+CREATE TEMPORARY TABLE qa_source_members LIKE room_users;
+INSERT INTO qa_source_members (version, room_uuid, user_uuid, rtc_uid, is_delete) VALUES
+    (1, 'future-appointment', 'member', '104', 0),
+    (1, 'future-appointment', 'removed-member', '105', 1),
+    (1, 'created-too-early', 'member', '106', 0),
     (1, 'periodic-instance', 'member', '101', 0),
     (1, 'periodic-instance', 'removed-member', '102', 1),
     (1, 'deleted-in-window', 'member', '103', 0);
+INSERT INTO room_users (version, room_uuid, user_uuid, rtc_uid, is_delete)
+SELECT m.version, m.room_uuid, m.user_uuid, m.rtc_uid, m.is_delete
+FROM qa_source_members m JOIN rooms r ON r.room_uuid = m.room_uuid;
 INSERT INTO room_records
     (version, room_uuid, begin_time, end_time, agora_sid, recording_channel_name,
      classroom_resource_profile_key, agora_resource_id, recording_status,
@@ -120,6 +130,11 @@ EXPECTED = (
           AND p.begin_time = '2026-12-30 00:00:00' AND p.room_status = 'Idle'
           AND p.is_delete = 0 AND m.user_uuid = 'member' AND m.is_delete = 0
     """, "1"),
+    ("only retained rooms get their original occurrence members and removal flags", """
+        SELECT GROUP_CONCAT(CONCAT(room_uuid, ':', user_uuid, ':', rtc_uid, ':', is_delete)
+            ORDER BY user_uuid SEPARATOR ',')
+        FROM room_users WHERE room_uuid IN ('future-appointment','created-too-early')
+    """, "future-appointment:member:104:0,future-appointment:removed-member:105:1"),
     ("older series, instance, teacher and member still join", """
         SELECT COUNT(*) FROM rooms r
         JOIN room_periodic p ON p.fake_room_uuid = r.room_uuid AND p.periodic_uuid = r.periodic_uuid
@@ -155,7 +170,31 @@ EXPECTED = (
 )
 
 
+def check_entrypoints(workdir, env):
+    socket = workdir / "redis.sock"
+    process = subprocess.Popen([
+        "redis-server", "--port", "0", "--unixsocket", str(socket),
+        "--dir", str(workdir), "--appendonly", "no", "--save", "",
+    ], stdout=subprocess.DEVNULL, env=env)
+    try:
+        for _ in range(60):
+            if socket.exists():
+                break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("Redis socket not ready")
+        subprocess.run(["node", str(MIGRATIONS / "check-room-transfer.cjs"), str(workdir)],
+                       env={**env, "NODE_PATH": os.environ.get("NODE_PATH", "")},
+                       check=True, timeout=60)
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+
 def run():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--entrypoints", action="store_true")
+    args = parser.parse_args()
     binaries = {name: shutil.which(name) for name in ("mysqld", "mysql", "mysqladmin")}
     if not all(binaries.values()):
         raise SystemExit("Install MySQL 8.0 and put mysqld, mysql and mysqladmin on PATH.")
@@ -218,6 +257,9 @@ def run():
                         if actual != expected:
                             raise AssertionError(f"{scenario}: expected {expected!r}, got {actual!r}")
                         print(f"PASS run {attempt}: {scenario}")
+
+                if args.entrypoints:
+                    check_entrypoints(workdir, env)
 
                 profile_path, profile_prefix = scripts[0]
                 profile_migration = (MIGRATIONS / profile_path).read_text()

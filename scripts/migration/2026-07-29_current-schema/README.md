@@ -60,6 +60,30 @@ lesson in that window does not qualify a room created earlier. Retain the
 original timestamp, linked series templates, members and recording references
 even when the dependencies predate the window.
 
+### Verify restored entry points
+
+Use Node with this checkout's dependencies installed, MySQL 8.0 client tools
+including mysqldump, and Redis. Run from the repository root.
+
+```bash
+python3 scripts/migration/rehearse-historical-room-slice.py --entrypoints
+```
+
+The optional pass uses private Unix sockets and synthetic provider profiles.
+It restores a synthetic snapshot to a separate MySQL schema and transfers
+the two invitation keys to a second Redis database. It checks both login
+methods, rejects wrong passwords and a missing mapping, and calls the
+actual list, series-detail and join controllers. JWT signing is a test
+boundary. No real credentials, media connections or third-party services
+are required.
+
+Preserve both the series membership and original per-occurrence membership
+including removal flags. The series-detail endpoint and the periodic tab
+query different tables. Validate the list before rejoining, since a join can
+create a missing member row. Do not grant membership from the template alone.
+The history tab returns stopped rooms. Use a still-open room from the
+upcoming list or its original invitation to verify live re-entry.
+
 For a real QA rehearsal, the operator needs an approved export with the old
 DDL and masked rows, a snapshot instant and source timestamp convention, and the
 historical resource mapping. Record selection by business identifiers and
