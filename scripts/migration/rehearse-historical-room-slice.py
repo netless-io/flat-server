@@ -13,23 +13,28 @@ DATABASE = "flat_history_qa"
 
 FIXTURE = """
 CREATE TEMPORARY TABLE qa_source_rooms (
+    created_at DATETIME(3) NOT NULL,
     room_uuid VARCHAR(40) PRIMARY KEY, periodic_uuid VARCHAR(40) NOT NULL,
     whiteboard_room_uuid VARCHAR(40) NOT NULL, bound_profile_key VARCHAR(64) NOT NULL,
     begin_time DATETIME(3) NOT NULL, end_time DATETIME(3) NOT NULL,
     room_status ENUM('Idle','Stopped') NOT NULL, is_delete TINYINT NOT NULL
 );
-INSERT INTO qa_source_rooms (room_uuid, periodic_uuid, whiteboard_room_uuid, bound_profile_key,
+INSERT INTO qa_source_rooms (created_at, room_uuid, periodic_uuid, whiteboard_room_uuid, bound_profile_key,
     begin_time, end_time, room_status, is_delete)
 VALUES
-    ('before-window', '', 'board-before', '', '2026-06-29 22:00:00', '2026-06-29 23:00:00', 'Stopped', 0),
-    ('ends-at-cutoff', '', 'board-ends', '', '2026-06-29 23:00:00', '2026-06-30 00:00:00', 'Stopped', 0),
-    ('crosses-cutoff', '', 'board-crosses', '', '2026-06-29 23:55:00', '2026-06-30 00:05:00', 'Stopped', 0),
-    ('starts-at-cutoff', '', 'board-starts', '', '2026-06-30 00:00:00', '2026-06-30 01:00:00', 'Stopped', 0),
-    ('periodic-instance', 'old-series', 'original-board-a', '', '2026-12-01 10:00:00', '2026-12-01 11:00:00', 'Stopped', 0),
-    ('prebound-instance', 'prebound-series', 'original-board-b', 'fixture-existing-profile',
+    ('2026-06-29 21:00:00', 'before-window', '', 'board-before', '', '2026-06-29 22:00:00', '2026-06-29 23:00:00', 'Stopped', 0),
+    ('2026-06-29 22:30:00', 'ends-at-cutoff', '', 'board-ends', '', '2026-06-29 23:00:00', '2026-06-30 00:00:00', 'Stopped', 0),
+    ('2026-06-29 23:54:59', 'crosses-cutoff', '', 'board-crosses', '', '2026-06-29 23:55:00', '2026-06-30 00:05:00', 'Stopped', 0),
+    ('2026-06-30 00:00:00', 'starts-at-cutoff', '', 'board-starts', '', '2026-06-30 00:00:00', '2026-06-30 01:00:00', 'Stopped', 0),
+    ('2026-07-02 14:00:00', 'periodic-instance', 'old-series', 'original-board-a', '', '2026-12-01 10:00:00', '2026-12-01 11:00:00', 'Stopped', 0),
+    ('2026-08-10 04:00:00', 'prebound-instance', 'prebound-series', 'original-board-b', 'fixture-existing-profile',
      '2026-12-01 12:00:00', '2026-12-01 13:00:00', 'Stopped', 0),
-    ('deleted-in-window', '', 'board-deleted', '', '2026-12-02 10:00:00', '2026-12-02 11:00:00', 'Stopped', 1),
-    ('future-appointment', 'old-series', 'board-future', '', '2026-12-30 00:00:00', '2026-12-30 01:00:00', 'Idle', 0);
+    ('2026-12-01 14:00:00', 'deleted-in-window', '', 'board-deleted', '', '2026-12-02 10:00:00', '2026-12-02 11:00:00', 'Stopped', 1),
+    ('2026-06-29 23:59:59.999', 'created-too-early', '', 'board-early', '',
+     '2026-12-28 10:00:00', '2026-12-28 11:00:00', 'Stopped', 0),
+    ('2026-12-30 00:00:00', 'created-at-snapshot', '', 'board-later', '',
+     '2027-01-02 09:00:00', '2027-01-02 10:00:00', 'Idle', 0),
+    ('2026-12-29 23:59:59.999', 'future-appointment', 'old-series', 'board-future', '', '2026-12-30 00:00:00', '2026-12-30 01:00:00', 'Idle', 0);
 
 INSERT INTO users (version, user_uuid, user_name, user_password, avatar_url, is_delete) VALUES
     (1, 'teacher', 'Fixture teacher', '', '', 0),
@@ -37,21 +42,21 @@ INSERT INTO users (version, user_uuid, user_name, user_password, avatar_url, is_
     (1, 'removed-member', 'Fixture removed member', '', '', 0),
     (1, 'outsider', 'Fixture outsider', '', '', 0);
 
--- Test input only. Overlap is defined here for the sample; the real cutoff and
--- handling of future bookings belong to the approved export plan.
-SET @cutoff = '2026-06-30 00:00:00';
-SET @as_of = '2026-12-30 00:00:00';
+-- A fixed UTC snapshot lets the test exercise both millisecond boundaries.
+-- Keep future bookings created within the window, regardless of the lesson date.
+SET @as_of = CAST('2026-12-30 00:00:00' AS DATETIME(3));
+SET @cutoff = DATE_SUB(@as_of, INTERVAL 6 MONTH);
 INSERT INTO rooms
-    (version, room_uuid, periodic_uuid, owner_uuid, title, room_type, room_status, begin_time,
+    (created_at, version, room_uuid, periodic_uuid, owner_uuid, title, room_type, room_status, begin_time,
      end_time, region, whiteboard_room_uuid, rtc_channel_name, classroom_resource_profile_key,
      resource_binding_source, resource_bound_at, is_delete, has_record)
-SELECT 1, room_uuid, periodic_uuid, 'teacher', room_uuid, 'OneToOne', room_status, begin_time,
+SELECT created_at, 1, room_uuid, periodic_uuid, 'teacher', room_uuid, 'OneToOne', room_status, begin_time,
     end_time, 'cn-hz', whiteboard_room_uuid,
     IF(room_uuid = 'periodic-instance', 'current-fixture-channel', room_uuid),
     bound_profile_key, IF(bound_profile_key = '', 'migration_backfill', 'periodic_inherited'),
     begin_time, is_delete, room_uuid = 'periodic-instance'
 FROM qa_source_rooms
-WHERE room_status = 'Stopped' AND end_time > @cutoff AND begin_time < @as_of;
+WHERE created_at >= @cutoff AND created_at < @as_of;
 
 INSERT INTO room_periodic_configs
     (created_at, version, periodic_uuid, owner_uuid, title, room_origin_begin_time,
@@ -94,18 +99,27 @@ PERIODIC_BINDINGS = """
     JOIN room_periodic_configs c ON c.periodic_uuid = p.periodic_uuid
 """
 EXPECTED_PERIODIC_BINDINGS = (
+    "future-appointment:future-appointment:old-series:board-future:fixture-legacy-profile:fixture-legacy-profile,"
     "periodic-instance:periodic-instance:old-series:original-board-a:fixture-legacy-profile:fixture-legacy-profile,"
     "prebound-instance:prebound-instance:prebound-series:original-board-b:fixture-existing-profile:fixture-existing-profile"
 )
 
 EXPECTED = (
-    ("half-open history keeps the boundary and overlapping room", """
+    ("created-at window includes both the first instant and a future appointment", """
         SELECT GROUP_CONCAT(room_uuid ORDER BY room_uuid SEPARATOR ',') FROM rooms
-    """, "crosses-cutoff,deleted-in-window,periodic-instance,prebound-instance,starts-at-cutoff"),
-    ("live room and cutoff policy remain outside the fixture history selection", """
+    """, "deleted-in-window,future-appointment,periodic-instance,prebound-instance,starts-at-cutoff"),
+    ("exclude older bookings even when their classes overlap or start inside the window", """
         SELECT COUNT(*) FROM rooms
-        WHERE room_uuid IN ('before-window', 'ends-at-cutoff', 'future-appointment')
+        WHERE room_uuid IN ('before-window', 'ends-at-cutoff', 'crosses-cutoff', 'created-too-early', 'created-at-snapshot')
     """, "0"),
+    ("retain exact creation timestamps and the pending appointment for its series member", """
+        SELECT COUNT(*) FROM rooms r
+        JOIN room_periodic p ON p.fake_room_uuid = r.room_uuid AND p.periodic_uuid = r.periodic_uuid
+        JOIN room_periodic_users m ON m.periodic_uuid = p.periodic_uuid
+        WHERE r.room_uuid = 'future-appointment' AND r.created_at = '2026-12-29 23:59:59.999'
+          AND p.begin_time = '2026-12-30 00:00:00' AND p.room_status = 'Idle'
+          AND p.is_delete = 0 AND m.user_uuid = 'member' AND m.is_delete = 0
+    """, "1"),
     ("older series, instance, teacher and member still join", """
         SELECT COUNT(*) FROM rooms r
         JOIN room_periodic p ON p.fake_room_uuid = r.room_uuid AND p.periodic_uuid = r.periodic_uuid

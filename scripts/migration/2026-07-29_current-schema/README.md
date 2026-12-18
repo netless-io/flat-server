@@ -52,12 +52,16 @@ records and runs the existing profile binding, room history and recording
 snapshot migrations twice. The assertions check historical window
 boundaries, a series template older than the window, participant relations,
 deleted-room tombstones and immutable recording references. The profile
-migration must reject a recording without a corresponding room. The sample
-uses an overlapping six-month UTC history window and represents a future
-appointment separately.
+migration must reject a recording without a corresponding room. Select rooms by the original `rooms.created_at` value. The rehearsal uses
+a UTC snapshot and a half-open window from six calendar months before
+the snapshot (inclusive) to the snapshot (exclusive). Keep appointments
+created in that window even when the lesson is in the future. Opening a
+lesson in that window does not qualify a room created earlier. Retain the
+original timestamp, linked series templates, members and recording references
+even when the dependencies predate the window.
 
 For a real QA rehearsal, the operator needs an approved export with the old
-DDL and masked rows, an explicit time window and appointment rule, and the
+DDL and masked rows, a snapshot instant and source timestamp convention, and the
 historical resource mapping. Record selection by business identifiers and
 dependency counts before import, then compare room, recurrence, user and
 recording facts after each pass. Confirm that both an authorized viewer and
